@@ -1,102 +1,64 @@
-# python-package-template
-This is a template on how to package a simple Python project
+# SIGHT
 
-## Table of Contents
+Software, electronics design and real-time controller (RTC) build for SIGHT, the
+laser guide star adaptive optics relay for the Palomar 200-inch telescope.
 
-1. Installation
-2. Setting Up Your Package
-3. Installing Dependencies
-4. Building Your Package
-5. Publishing to PyPI
+## Repository layout
 
-## Installation
+| Path | Contents |
+| --- | --- |
+| `docs/` | Sphinx documentation: the SIGHT design pages and the RTC build guide |
+| `nuvu_build/` | Nuvu HNü 128 EMCCD camera: SDK install, bring-up scripts, tests |
+| `bmc_build/` | BMC kilo-DM deformable mirror: SDK install, bring-up scripts, tests |
+| `fsm_build/` | Fast steering mirrors on the Galil controller: build outline and tests |
+| `tox.ini` | Docs build environments |
+| `.github/workflows/docs.yml` | Builds the docs on every push and PR, and publishes them to GitHub Pages from `main` |
 
-To install the package in editable mode (ideal for development), follow these steps:
+## Documentation
 
-### Requirements
+The docs have two parts:
 
-- Python 3.7 or higher
-- `pip` (ensure it's the latest version)
-- `setuptools` 42 or higher (for building the package)
+- **Design.** The design overview, requirements, hardware, network, AO software
+  stack, drivers and RTC design. These pages are written in MyST
+  Markdown with Mermaid diagrams, following the STRATA design format.
+- **RTC build.** A step-by-step build of the GPU real-time controller
+  (`hesperus`): the physical build, the real-time OS, the software stack, then
+  one build guide and one test procedure for each device (Nuvu, BMC, FSM).
+  These pages are written in reStructuredText.
 
-### 1. Clone the repository
+The source is in `docs/`, and `docs/index.md` is the root page.
 
-First, clone the repository to your local machine:
+### Building the docs
 
-```bash
-git clone https://github.com/yourusername/your-package-name.git
-cd your-package-name
-```
-
-### 2. Set Up Your Python Environment
-
-Create a virtual environment for your package:
-
-```bash
-python -m venv venv
-source venv/bin/activate
-```
-
-### 3. Install Build Dependencies
-
-Make sure setuptools and pip are up to date:
+You need Python 3.12 (the version CI uses) and [tox](https://tox.wiki):
 
 ```bash
-pip install --upgrade pip setuptools wheel
+pip install tox
+tox -e docs            # build HTML into docs/_build/html
+open docs/_build/html/index.html
 ```
 
-## Setting Up Your Package
-### 1. Update pyproject.toml
-
-The pyproject.toml file contains the configuration for building and packaging your Python project. You'll want to customize this to reflect your package's name, version, dependencies, license, etc.
-```yml
-    name: The name of your package.
-    version: The version of your package (e.g., "0.1.0").
-    dependencies: List any runtime dependencies your package requires (e.g., requests, numpy).
-    license: Specify your package's license, either as text or a file. For example:
-        license = { text = "MIT" }
-        Or, if you have a LICENSE file: license = { file = "LICENSE.txt" }
-```
-
-### 2. Update README.md
-
-Edit this README file to reflect your package's functionality.
-
-## Installing Dependencies
-
-To install your package in editable mode for development, use the following command:
+Other environments:
 
 ```bash
-pip install -e .
+tox -e live            # live preview at http://127.0.0.1:8000, rebuilds on save
+tox -e linkcheck       # check external links
 ```
 
-This will install the package, allowing you to edit it directly and have changes take effect immediately without reinstalling.
+The build runs with `-W`, so any Sphinx warning fails it, both locally and in
+CI. To pass extra flags to Sphinx, put them after `--`, for example
+`tox -e docs -- -E` for a full rebuild. After changing `docs/requirements.txt`,
+recreate the environment with `tox -r -e docs`.
 
-To install any optional dependencies, such as development dependencies, use:
+### Adding a page
 
-```bash
-pip install -e .[dev]
-```
+1. Add a `.md` (MyST) or `.rst` file under `docs/`.
+2. List it in a toctree: the root toctree in `docs/index.md` for design pages,
+   or the toctree in `docs/rtc_build.rst` for build pages.
+3. Run `tox -e docs` and fix any warnings.
 
-## Building Your Package
+See `docs/contributing.md` for writing conventions.
 
-To build your package for distribution (e.g., for uploading to PyPI), you can use:
+## License
 
-```bash
-python -m build
-```
-
-This will create .tar.gz and .whl files in the dist/ directory.
-
-## Publishing to PyPI
-
-To publish your package to PyPI, you can use the twine tool:
-
-```bash
-pip install twine
-twine upload dist/*
-```
-
-You'll need to have a PyPI account and have your credentials set up for this.
-
----
+See [LICENSE](LICENSE).

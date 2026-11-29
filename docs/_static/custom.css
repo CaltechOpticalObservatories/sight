@@ -1,0 +1,26 @@
+/* "Status" pill used at the top of each page. */
+.status-pill {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+}
+
+/* Diagrams keep their aspect ratio and never grow taller than the viewport. */
+pre.mermaid > svg,
+.mermaid-container > pre > svg {
+  width: auto !important;
+  height: auto !important;
+  max-width: 100% !important;
+  max-height: 85vh;
+}
+
+/* Shibuya inverts diagrams in dark mode; we render with Mermaid's own dark
+   theme instead (mermaid_dark_theme in conf.py), so undo the filter. */
+.dark pre.mermaid > svg {
+  filter: none !important;
+}
