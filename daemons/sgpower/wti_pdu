@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Daemon for a WTI NPS series network power switch, over SSH.
+
+Everything every PDU has (config, connecting, outlet state, the status
+keyword) comes from PduDaemon. This class says how to reach a WTI NPS. The NPS
+CLI cannot rename or lock an outlet, so this daemon replaces the base outlet
+keywords with the ones the NPS does support: state, a read-only name, busy,
+boot delay and power cycle.
+
+Usage:
+    daemons/sgpower/wti_pdu -c config/sgpower/sgpower_nps1.yaml
+"""
+
+from typing import Any, Dict, Optional
+
+from pdu.wti_nps import WtiNps
+from pdu_base import PduDaemon, main
+
+
+class WtiPdu(PduDaemon):  # pylint: disable=abstract-method
+    """Daemon for one WTI NPS network power switch."""
+
+    default_port = 22
+
+    def __init__(self):
+        super().__init__()
+        self.controller = WtiNps(log=False)
+
+    def connect(self) -> bool:
+        # The driver returns nothing; it records the outcome in is_connected().
+        self.controller.connect(self.host, self.port,
+                                username=self.username, password=self.password)
+        return bool(self.controller.is_connected())
+
+    def disconnect(self) -> None:
+        self.controller.disconnect()
+
+    def is_connected(self) -> bool:
+        return bool(self.controller.is_connected())
+
+    def initialize(self) -> bool:
+        return bool(self.controller.initialize())
+
+    def reported_outlet_count(self) -> Optional[int]:
+        # Read from the plug status table during initialize()
+        return self.controller.outlet_count or None
+
+    def get_model(self) -> str:
+        return self._initialized_value(self.controller.model, "model")
+
+    def get_firmware(self) -> str:
+        return self._initialized_value(self.controller.version, "firmware version")
+
+    def get_temperature(self) -> float:
+        """Ambient temperature reported by the NPS, in degrees C."""
+        return float(self._value(self.controller.get_temperature(), "temperature"))
+
+    def get_outlet_state(self, n: int) -> bool:
+        return bool(self._value(self.controller.outlet_status(n), f"outlet {n} state"))
+
+    def set_outlet_state(self, n: int, on: bool) -> None:
+        on = bool(on)
+        self._confirm(self.controller.outlet_on(n) if on else self.controller.outlet_off(n),
+                      f"switch outlet {n} {'on' if on else 'off'}")
+
+    def get_outlet_name(self, n: int) -> str:
+        return str(self._value(self.controller.get_outlet_name(n), f"outlet {n} name"))
+
+    def get_outlet_busy(self, n: int) -> bool:
+        """True while outlet ``n`` is still finishing a previous command."""
+        return bool(self._value(self.controller.get_atomic_value(f"busy{n}"),
+                                f"outlet {n} busy flag"))
+
+    def get_outlet_bootdelay(self, n: int) -> float:
+        """Outlet ``n`` boot delay, in seconds."""
+        return float(self._value(self.controller.get_atomic_value(f"boot_delay{n}"),
+                                 f"outlet {n} boot delay"))
+
+    def cycle_outlet(self, n: int) -> None:
+        """Power cycle outlet ``n``: off, wait for the boot delay, then on."""
+        self._confirm(self.controller.outlet_cycle(n), f"cycle outlet {n}")
+
+    def register_device_keywords(self) -> None:
+        super().register_device_keywords()
+        self.keyword_registry.float("temperature",
+                                    getter=self.when_connected(self.get_temperature),
+                                    units="degC",
+                                    description="Ambient temperature reported by the NPS.")
+
+    def register_outlet_keywords(self, n: int) -> None:
+        # Replaces the base set: the NPS cannot rename or lock outlets.
+        self.keyword_registry.bool(f"state{n}",
+                                   getter=self.when_connected(self.get_outlet_state, n),
+                                   setter=self.when_connected(self.set_outlet_state, n),
+                                   description=f"Outlet {n} power state; write true/false "
+                                               "to switch on/off.")
+        self.keyword_registry.string(f"name{n}",
+                                     getter=self.when_connected(self.get_outlet_name, n),
+                                     description=f"Outlet {n} name, as set on the NPS.")
+        self.keyword_registry.bool(f"busy{n}",
+                                   getter=self.when_connected(self.get_outlet_busy, n),
+                                   description=f"True while outlet {n} is finishing a "
+                                               "previous command.")
+        self.keyword_registry.float(f"bootdelay{n}",
+                                    getter=self.when_connected(self.get_outlet_bootdelay, n),
+                                    units="seconds",
+                                    description=f"Outlet {n} boot delay, the off time "
+                                                "during a power cycle.")
+        self.keyword_registry.trigger(f"cycle{n}",
+                                      action=self.when_connected(self.cycle_outlet, n),
+                                      description=f"Power cycle outlet {n}: off, wait its "
+                                                  "boot delay, then on.")
+
+    def device_status(self) -> Dict[str, Any]:
+        status = super().device_status()
+        status["temperature"] = self.get_temperature()
+        return status
+
+    def outlet_status(self, n: int) -> Dict[str, Any]:
+        return {
+            "number": n,
+            "state": self.get_outlet_state(n),
+            "name": self.get_outlet_name(n),
+            "busy": self.get_outlet_busy(n),
+            "bootdelay": self.get_outlet_bootdelay(n),
+        }
+
+    def _initialized_value(self, value, what: str) -> str:
+        """A unit property the driver reads once, in initialize()."""
+        if not self.controller.initialized:
+            raise RuntimeError(f"PDU not initialized, {what} unknown")
+        return str(value)
+
+    @staticmethod
+    def _value(value, what: str):
+        """Raise when the driver returned None, which is how it reports failure."""
+        if value is None:
+            raise RuntimeError(f"failed to read {what} from PDU")
+        return value
+
+
+if __name__ == '__main__':
+    main(WtiPdu, "WTI NPS PDU Daemon")
