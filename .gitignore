@@ -169,3 +169,43 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# ---------------------------------------------------------------------------
+# SIGHT-specific
+# ---------------------------------------------------------------------------
+
+# OS and editor clutter
+.DS_Store
+._*
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~
+
+# Office and draw.io working files
+~$*
+*.drawio.bkp
+*.drawio.dtmp
+
+# Source spreadsheets (parts list, cable list): kept outside git
+*.xlsx
+*.xls
+
+# Device builds: files the READMEs list as "not in the repository"
+# Output the bring-up and test scripts write
+*_build/logs/
+*_build/frames/
+*_build/dummy/
+# Driver clones
+*_build/driver/
+# BMC: vendor SDK tarball and build, BMC's mirror files, bundle files copied from the driver
+bmc_build/sdk/
+bmc_build/bmc_files/
+bmc_build/bundle/*
+!bmc_build/bundle/bringup.toml
+# Nuvu: vendor SDK tarball and compiled test tools
+nuvu_build/NuvuSW_*
+nuvu_build/tools/*
+!nuvu_build/tools/*.c
+!nuvu_build/tools/*.sh

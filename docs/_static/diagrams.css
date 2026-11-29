@@ -1,0 +1,210 @@
+/*
+ * Shared styling for Mermaid diagrams.
+ *
+ * Diagrams tag nodes and subgraphs with semantic classes, e.g.
+ *     class OPS,EPICS obs
+ *     class LOOP rt
+ * and this file maps each class to a colour in both light and dark mode.
+ *
+ *   obs    observatory / operations software      (blue)
+ *   ifc    interface node, gateway, assembly       (violet)
+ *   rt     real-time loop and RTC core             (amber)
+ *   accel  GPU-resident stages                     (fuchsia)
+ *   hw     hardware and devices                    (slate)
+ *   sup    support: calibration, telemetry, sims   (teal)
+ *   alert  faults, gaps, urgent items              (rose)
+ *   muted  historical, rejected, or out of scope   (dashed grey)
+ *   key    the focal node of a diagram             (solid indigo)
+ *
+ * Mermaid scopes its own styles to the SVG id, so the rules below use
+ * !important to win over them.
+ */
+
+/* -- Palette: light ------------------------------------------------------ */
+pre.mermaid {
+  --m-canvas: #fbfcfe;
+  --m-frame: #e6e8ee;
+  --m-text: #1f2937;
+  --m-muted: #64748b;
+  --m-edge: #9aa6b8;
+  --m-label-bg: #ffffff;
+  --m-shadow: rgba(15, 23, 42, 0.07);
+
+  --m-node-fill: #ffffff;
+  --m-node-stroke: #cbd5e1;
+  --m-cluster-fill: #f6f8fb;
+  --m-cluster-stroke: #e2e8f0;
+  --m-cluster-label: #475569;
+
+  --obs-fill: #eef5ff;   --obs-stroke: #6aa1f5;   --obs-cfill: #f5f9ff;   --obs-cstroke: #c9dcfb;   --obs-label: #1d4ed8;
+  --ifc-fill: #f4f1ff;   --ifc-stroke: #a48bf5;   --ifc-cfill: #faf8ff;   --ifc-cstroke: #ddd3fd;   --ifc-label: #6d28d9;
+  --rt-fill: #fff5eb;    --rt-stroke: #f5a05a;    --rt-cfill: #fffaf4;    --rt-cstroke: #fbd9b6;    --rt-label: #c2410c;
+  --accel-fill: #fdf2fe; --accel-stroke: #dd7cf0; --accel-cfill: #fef8ff; --accel-cstroke: #f3cdf9; --accel-label: #a21caf;
+  --hw-fill: #f1f4f8;    --hw-stroke: #94a3b8;    --hw-cfill: #f7f9fb;    --hw-cstroke: #d5dce5;    --hw-label: #334155;
+  --sup-fill: #ecfbf8;   --sup-stroke: #4cc7b4;   --sup-cfill: #f4fdfb;   --sup-cstroke: #b5ece2;   --sup-label: #0f766e;
+  --alert-fill: #fff1f3; --alert-stroke: #f3849a; --alert-cfill: #fff7f8; --alert-cstroke: #fbd0d8; --alert-label: #be123c;
+  --muted-fill: #fafafa; --muted-stroke: #c4c4cc; --muted-cfill: #fcfcfc; --muted-cstroke: #d9d9de; --muted-label: #71717a;
+  --key-fill: #4f46e5;   --key-stroke: #4338ca;   --key-text: #ffffff;
+}
+
+/* -- Palette: dark ------------------------------------------------------- */
+.dark pre.mermaid {
+  --m-canvas: rgba(255, 255, 255, 0.02);
+  --m-frame: #2a2f3a;
+  --m-text: #e5e7eb;
+  --m-muted: #a1a1aa;
+  --m-edge: #667489;
+  --m-label-bg: #1b1f27;
+  --m-shadow: rgba(0, 0, 0, 0.35);
+
+  --m-node-fill: #1b2029;
+  --m-node-stroke: #475569;
+  --m-cluster-fill: rgba(255, 255, 255, 0.025);
+  --m-cluster-stroke: #2f3542;
+  --m-cluster-label: #cbd5e1;
+
+  --obs-fill: #132440;   --obs-stroke: #3b82f6;   --obs-cfill: rgba(59, 130, 246, 0.06);  --obs-cstroke: rgba(59, 130, 246, 0.35);  --obs-label: #93c5fd;
+  --ifc-fill: #221b3e;   --ifc-stroke: #8b5cf6;   --ifc-cfill: rgba(139, 92, 246, 0.07);  --ifc-cstroke: rgba(139, 92, 246, 0.35);  --ifc-label: #c4b5fd;
+  --rt-fill: #33210f;    --rt-stroke: #f97316;    --rt-cfill: rgba(249, 115, 22, 0.06);   --rt-cstroke: rgba(249, 115, 22, 0.35);   --rt-label: #fdba74;
+  --accel-fill: #2e1534; --accel-stroke: #d946ef; --accel-cfill: rgba(217, 70, 239, 0.06); --accel-cstroke: rgba(217, 70, 239, 0.35); --accel-label: #f0abfc;
+  --hw-fill: #1f2631;    --hw-stroke: #64748b;    --hw-cfill: rgba(148, 163, 184, 0.05);  --hw-cstroke: rgba(148, 163, 184, 0.3);  --hw-label: #cbd5e1;
+  --sup-fill: #0f2b29;   --sup-stroke: #14b8a6;   --sup-cfill: rgba(20, 184, 166, 0.06);  --sup-cstroke: rgba(20, 184, 166, 0.35);  --sup-label: #5eead4;
+  --alert-fill: #3a151d; --alert-stroke: #f43f5e; --alert-cfill: rgba(244, 63, 94, 0.06); --alert-cstroke: rgba(244, 63, 94, 0.35); --alert-label: #fda4af;
+  --muted-fill: #18181b; --muted-stroke: #52525b; --muted-cfill: rgba(255, 255, 255, 0.015); --muted-cstroke: #3f3f46; --muted-label: #a1a1aa;
+  --key-fill: #4f46e5;   --key-stroke: #818cf8;   --key-text: #ffffff;
+}
+
+/* -- Canvas -------------------------------------------------------------- */
+pre.mermaid {
+  display: flex !important;
+  justify-content: center;
+  background: var(--m-canvas) !important;
+  border: 1px solid var(--m-frame) !important;
+  border-radius: 12px;
+  /* Extra top padding keeps the fullscreen button clear of the diagram. */
+  padding: 2.25rem 1rem 1.25rem !important;
+}
+
+/* -- Semantic classes -> variables (shared by nodes and subgraphs) -------- */
+pre.mermaid g.obs   { --nf: var(--obs-fill);   --ns: var(--obs-stroke);   --cf: var(--obs-cfill);   --cs: var(--obs-cstroke);   --cl: var(--obs-label); }
+pre.mermaid g.ifc   { --nf: var(--ifc-fill);   --ns: var(--ifc-stroke);   --cf: var(--ifc-cfill);   --cs: var(--ifc-cstroke);   --cl: var(--ifc-label); }
+pre.mermaid g.rt    { --nf: var(--rt-fill);    --ns: var(--rt-stroke);    --cf: var(--rt-cfill);    --cs: var(--rt-cstroke);    --cl: var(--rt-label); }
+pre.mermaid g.accel { --nf: var(--accel-fill); --ns: var(--accel-stroke); --cf: var(--accel-cfill); --cs: var(--accel-cstroke); --cl: var(--accel-label); }
+pre.mermaid g.hw    { --nf: var(--hw-fill);    --ns: var(--hw-stroke);    --cf: var(--hw-cfill);    --cs: var(--hw-cstroke);    --cl: var(--hw-label); }
+pre.mermaid g.sup   { --nf: var(--sup-fill);   --ns: var(--sup-stroke);   --cf: var(--sup-cfill);   --cs: var(--sup-cstroke);   --cl: var(--sup-label); }
+pre.mermaid g.alert { --nf: var(--alert-fill); --ns: var(--alert-stroke); --cf: var(--alert-cfill); --cs: var(--alert-cstroke); --cl: var(--alert-label); }
+pre.mermaid g.muted { --nf: var(--muted-fill); --ns: var(--muted-stroke); --cf: var(--muted-cfill); --cs: var(--muted-cstroke); --cl: var(--muted-label); --dash: 5 4; }
+pre.mermaid g.key   { --nf: var(--key-fill);   --ns: var(--key-stroke);   --nt: var(--key-text); }
+
+/* -- Nodes --------------------------------------------------------------- */
+pre.mermaid g.node .label-container,
+pre.mermaid g.node g.outer-path > path {
+  fill: var(--nf, var(--m-node-fill)) !important;
+  stroke: var(--ns, var(--m-node-stroke)) !important;
+  stroke-width: 1.4px !important;
+  stroke-dasharray: var(--dash, none) !important;
+  filter: drop-shadow(0 1px 1.5px var(--m-shadow));
+}
+pre.mermaid g.node rect.label-container {
+  rx: 9px;
+  ry: 9px;
+}
+pre.mermaid g.node .nodeLabel,
+pre.mermaid g.node .nodeLabel p {
+  color: var(--nt, var(--m-text)) !important;
+  line-height: 1.35;
+}
+pre.mermaid g.muted .nodeLabel,
+pre.mermaid g.muted .nodeLabel p {
+  color: var(--muted-label) !important;
+}
+pre.mermaid g.node .nodeLabel b {
+  font-weight: 650;
+}
+
+/* -- Subgraphs ----------------------------------------------------------- */
+pre.mermaid g.cluster > rect {
+  fill: var(--cf, var(--m-cluster-fill)) !important;
+  stroke: var(--cs, var(--m-cluster-stroke)) !important;
+  stroke-width: 1.2px !important;
+  stroke-dasharray: var(--dash, none) !important;
+  rx: 12px;
+  ry: 12px;
+}
+pre.mermaid g.cluster .cluster-label .nodeLabel,
+pre.mermaid g.cluster .cluster-label .nodeLabel p,
+pre.mermaid g.cluster .cluster-label span {
+  /* Keep Mermaid's measured weight so titles do not wrap. */
+  color: var(--cl, var(--m-cluster-label)) !important;
+}
+
+/* -- Edges --------------------------------------------------------------- */
+pre.mermaid .flowchart-link {
+  stroke: var(--m-edge) !important;
+  stroke-width: 1.5px !important;
+}
+pre.mermaid marker path,
+pre.mermaid .arrowMarkerPath,
+pre.mermaid .marker {
+  fill: var(--m-edge) !important;
+  stroke: var(--m-edge) !important;
+}
+pre.mermaid .edgeLabel,
+pre.mermaid .edgeLabel p,
+pre.mermaid .edgeLabel span,
+pre.mermaid .labelBkg {
+  background-color: var(--m-label-bg) !important;
+  color: var(--m-muted) !important;
+  font-size: 0.92em;
+}
+pre.mermaid .edgeLabel rect {
+  fill: var(--m-label-bg) !important;
+  opacity: 1 !important;
+}
+
+/* -- Sequence diagrams --------------------------------------------------- */
+pre.mermaid rect.actor {
+  fill: var(--obs-fill) !important;
+  stroke: var(--obs-stroke) !important;
+  stroke-width: 1.4px !important;
+  rx: 9px;
+  ry: 9px;
+  filter: drop-shadow(0 1px 1.5px var(--m-shadow));
+}
+pre.mermaid text.actor,
+pre.mermaid text.actor > tspan {
+  fill: var(--m-text) !important;
+  font-weight: 600;
+}
+pre.mermaid .actor-line {
+  stroke: var(--m-frame) !important;
+  stroke-width: 1.2px !important;
+  stroke-dasharray: 4 4;
+}
+pre.mermaid .messageLine0,
+pre.mermaid .messageLine1 {
+  stroke: var(--m-edge) !important;
+  stroke-width: 1.5px !important;
+}
+pre.mermaid .messageText {
+  fill: var(--m-text) !important;
+}
+pre.mermaid #arrowhead path,
+pre.mermaid [id$="-arrowhead"] path {
+  fill: var(--m-edge) !important;
+  stroke: var(--m-edge) !important;
+}
+pre.mermaid .sequenceNumber {
+  fill: #ffffff !important;
+}
+pre.mermaid [id$="sequencenumber"] circle,
+pre.mermaid #sequencenumber circle {
+  fill: var(--key-fill) !important;
+  stroke: var(--key-fill) !important;
+}
+
+/* -- State diagrams ------------------------------------------------------ */
+pre.mermaid .transition {
+  stroke: var(--m-edge) !important;
+  stroke-width: 1.5px !important;
+}
