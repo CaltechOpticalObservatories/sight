@@ -789,6 +789,14 @@ wheels = [
 ]
 
 [[package]]
+name = "instrumentctl"
+version = "0.3.1.dev9+g2f8e997"
+source = { git = "https://github.com/CaltechOpticalObservatories/instrumentctl.git#2f8e99774033f8d7f58738b0ffce5204ee3169d0" }
+dependencies = [
+    { name = "pyyaml" },
+]
+
+[[package]]
 name = "invoke"
 version = "3.0.3"
 source = { registry = "https://pypi.org/simple" }
@@ -2041,6 +2049,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "hardware-device-base" },
+    { name = "instrumentctl" },
     { name = "libby", extra = ["influxdb", "otel"] },
     { name = "pyyaml" },
 ]
@@ -2054,6 +2063,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.1" },
+    { name = "instrumentctl", git = "https://github.com/CaltechOpticalObservatories/instrumentctl.git" },
     { name = "libby", extras = ["influxdb", "otel"], git = "https://github.com/CaltechOpticalObservatories/libby.git?rev=libby-0.4.2" },
     { name = "pylint", marker = "extra == 'dev'", specifier = ">=3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },

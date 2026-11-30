@@ -1,0 +1,136 @@
+# Running the SIGHT Daemons
+
+Every SIGHT device daemon runs as a systemd service on the host that owns the
+device. One command, `sight`, deploys, starts, stops and inspects them, and
+says what is wrong when they will not run. This page covers setting a host up
+(once, by an admin) and the everyday commands (any operator).
+
+```mermaid
+flowchart LR
+    REPO["Checkout /opt/sight/app<br/>systemd/instances/*.env<br/>config/&lt;group&gt;/*.yaml"]
+    ETC["/etc/sight<br/>instances/*.env, *.yaml<br/>secrets.env"]
+    UNIT["sight@&lt;instance&gt;<br/>one template unit"]
+    DAEM["Daemon script<br/>daemons/&lt;group&gt;/..."]
+
+    REPO -->|"sight deploy"| ETC
+    ETC --> UNIT --> DAEM
+
+    class REPO,ETC ifc
+    class UNIT,DAEM obs
+```
+
+## How it fits together
+
+There is one systemd **template** unit, `sight@.service`. Each running daemon
+is an **instance** of it, named after the instance: `sight@sgpower_nps1`. An
+instance is defined by two files in the repository:
+
+| File | What it says |
+|---|---|
+| `systemd/instances/<name>.env` | the daemon script to run (`SIGHT_DAEMON`, relative to `daemons/`) and the host that runs it (`SIGHT_HOST`) |
+| `config/<group>/<name>.yaml` | the daemon's config: addresses, outlet names, which variables hold its login |
+
+`sight deploy <name>` copies both into `/etc/sight`, which is what the unit
+reads. Credentials are never in either file. A config names environment
+variables (keys ending in `_env`), and their values live in
+`/etc/sight/secrets.env` on the host.
+
+The `sight` command comes from
+[instrumentctl](https://github.com/CaltechOpticalObservatories/instrumentctl),
+which HISPEC uses too. `src/sight/cli/instrument.toml` is what makes it speak
+SIGHT: the command and unit name, the account the daemons run as (`hespy`),
+the `sight-ops` group and the `SIGHT_` variable prefix. So a bug in `deploy` or `doctor` is fixed in
+instrumentctl, and anything naming SIGHT is fixed here.
+
+## Instances
+
+| Instance | Daemon | Device | Host |
+|---|---|---|---|
+| `sgpower_nps1` | `sgpower/wti_pdu` | WTI NPS network power switch, rack | hesperus |
+
+## Setting up a host
+
+This is a one-time job for an admin, run as root. It is not needed to add a
+daemon later.
+
+1. Clone the repository with its driver submodules:
+
+   ```bash
+   sudo git clone --recurse-submodules \
+       https://github.com/CaltechOpticalObservatories/sight.git /opt/sight/app
+   ```
+
+2. Run the installer, naming the host's role (the `SIGHT_HOST` its instances
+   use) and the operators to enrol:
+
+   ```bash
+   sudo /opt/sight/app/systemd/install.sh --host-role hesperus alice bob
+   ```
+
+   It installs a pinned `uv` and builds `/opt/sight/venv` from `uv.lock`,
+   using the system Python. It then runs `sight install`, which creates the
+   `sight-ops` group, adds `hespy` (the account the daemons run as) to it, and
+   installs the template unit,
+   the polkit rule and the `sight` command. It also creates
+   `/etc/sight/secrets.env`. Operators are added to `sight-ops` and
+   `systemd-journal`, which is what lets them start daemons and read logs
+   without a password; they need to log in again for that to take effect.
+
+3. Put the credentials in `/etc/sight/secrets.env`:
+
+   ```bash
+   SIGHT_RABBITMQ_USER=...
+   SIGHT_RABBITMQ_PASSWORD=...
+   SIGHT_NPS_USERNAME=...
+   SIGHT_NPS1_PASSWORD=...
+   ```
+
+   The broker login is needed by every daemon. The rest depend on which
+   instances the host runs. `sight doctor` lists what is still missing, from
+   the configs deployed on that host.
+
+4. Deploy the host's instances: `sight deploy --new`.
+
+Re-run `install.sh` to enrol more operators, after a dependency change, or to
+repair a host. `--checkout <branch or tag>` fetches and checks that out first.
+
+## Everyday commands
+
+None of these need `sudo` once you are in `sight-ops`. `sight --help` lists
+every subcommand, and each takes `--help`.
+
+```bash
+sight status                     # every deployed daemon: running? at boot? since when?
+sight status -v sgpower_nps1     # in detail: files, PID, exit code, last log lines
+sight start sgpower              # every deployed sgpower_* daemon
+sight stop sgpower_nps1
+sight restart sgpower_nps1       # e.g. after editing /etc/sight/sgpower_nps1.yaml
+sight logs sgpower_nps1 -f       # follow its log
+sight doctor                     # what is wrong with this host or account, and the fix
+```
+
+`start` and `enable` are different. `start` runs a daemon now. `enable` makes
+it come up at every boot. `sight deploy` does both.
+
+## Adding an instance
+
+A second unit of a device SIGHT already supports needs no new code:
+
+1. Add `config/<group>/<name>.yaml`, copying an existing one or
+   `config/example/`. Name the login variables with `*_env` keys.
+2. Add `systemd/instances/<name>.env` with `SIGHT_DAEMON` and `SIGHT_HOST`.
+3. Add it to the table above and to the daemon table in the README.
+4. Merge it, then on the host: `sight update` and `sight deploy <name>`. Add
+   any new credentials to `/etc/sight/secrets.env` first.
+
+`tests/cli/test_cli.py` checks every instance file: that its daemon script
+exists and is executable, that it names a host, and that its config exists and
+holds no inline credentials.
+
+## Open items
+
+```{warning}
+**Unresolved.** No host runs the libby telemetry backend (Prometheus, Tempo,
+Loki) yet. `instrument.toml` gets a `[telemetry]` table naming that host once
+one is chosen. hesperus is the RTC, so probably not there.
+```

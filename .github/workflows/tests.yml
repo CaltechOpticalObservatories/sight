@@ -34,3 +34,5 @@ jobs:
         run: pip install tox
       - name: Run pylint
         run: tox -e lint
+      - name: Run shellcheck on the host installer
+        run: shellcheck systemd/install.sh

@@ -34,6 +34,13 @@ contributing
 
 ```{toctree}
 :maxdepth: 2
+:caption: Operations
+
+operations/index
+```
+
+```{toctree}
+:maxdepth: 2
 :caption: RTC Build
 
 rtc_build
