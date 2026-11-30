@@ -1,0 +1,33 @@
+# SIGHT rack network power switch (NPS1): WTI NPS series, over SSH
+#
+# Outlet assignments follow the power control table in docs/network/index.md.
+#
+# Usage:
+#   daemons/sgpower/wti_pdu -c config/sgpower/sgpower_nps1.yaml
+
+peer_id: nps1
+group_id: sgpower
+
+hardware:
+  # TODO: the NPS has no address yet. 192.168.168.168 is the WTI factory
+  # default; replace it once the SIGHT network plan assigns one.
+  ip_address: 192.168.168.168
+  tcp_port: 22
+  # TODO: confirm against the model. This decides how many outlet keyword
+  # blocks exist; the daemon logs a warning at startup if it disagrees with the
+  # count the NPS reports.
+  outlet_count: 8
+  # Names the daemon expects on the NPS; it warns at startup when an outlet's
+  # name on the unit differs. Outlets 5-8 are not assigned yet.
+  outlet_names:
+    1: NuvuPSU
+    2: iKonPS29
+    3: PcellPSU
+    4: OIMFSMPSU
+  # SSH login. The values never appear here: these name environment variables
+  # the daemon reads, set in a root-only environment file on the host.
+  username_env: SIGHT_NPS_USERNAME
+  password_env: SIGHT_NPS1_PASSWORD
+
+logging:
+  level: INFO

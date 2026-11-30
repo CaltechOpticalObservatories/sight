@@ -1,44 +1,86 @@
 [build-system]
-# Specifies the build system to use. 
-requires = ["setuptools>=42"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# Basic information about your project.
-name = "your-package-name" 
-version = "0.1.0" 
-dependencies = []
-requires-python = ">=3.7"
-authors = [
-  {name = "Your Name", email = "your.email@example.com"}
+name = "sight"
+version = "0.1.0"
+description = "SIGHT instrument control software"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml",
+    # Message transport between the daemons, the sequencer and the GUIs
+    # (non real time; the real-time loop is CACAO's)
+    "libby[influxdb,otel]@git+https://github.com/CaltechOpticalObservatories/libby.git@libby-0.4.2",
+    "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1",
 ]
-maintainers = [
-  {name = "Your Name", email = "your.email@example.com"}
-]
-description = "A brief description of your package"
-readme = "README.md" 
-license = { text = "MIT" }
-keywords = ["example", "package", "keywords"] 
-classifiers = [
-  "Programming Language :: Python"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pylint>=3",
 ]
 
 [project.urls]
-# Various URLs related to your project. These links are displayed on PyPI.
-Homepage = "https://example.com" 
-Documentation = "https://readthedocs.org"
-Repository = "https://github.com/yourusername/your-repo"
-"Bug Tracker" = "https://github.com/yourusername/your-repo/issues" 
-Changelog = "https://github.com/yourusername/your-repo/blob/master/CHANGELOG.md"
+Repository = "https://github.com/CaltechOpticalObservatories/sight"
+Documentation = "https://caltechopticalobservatories.github.io/sight/"
 
-[project.scripts]
-# Defines command-line scripts for your package. Replace with your script and function.
-your-command = "your_module:your_function"
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["sight", "sight.*"]
+# src/sight/driver holds the driver submodules, which install under their own
+# names (see tool.uv.workspace), so they are not shipped inside sight
+exclude = ["sight.driver", "sight.driver.*"]
+namespaces = false
 
-[project.optional-dependencies]
-# Optional dependencies that can be installed with extra tags, like "dev".
-dev = [
-  "pytest", 
-  "black",
-  "flake8"
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The daemon scripts in daemons/ are not a package; tests import them from here
+pythonpath = ["daemons/sgpower"]
+
+[tool.pylint.main]
+# The driver packages live in git submodules that the lint job does not check
+# out, and the lint job does not install dependencies, so these imports cannot
+# resolve there.
+ignored-modules = [
+    "bmc",
+    "bmc_dm",
+    "galil",
+    "gclib",
+    "hardware_device_base",
+    "libby",
+    "nuvu",
+    "paramiko",
+    "pdu",
+    "pytest",
+    "sight.driver",
+]
+# Daemon scripts import their shared base from the same directory
+init-hook = "import sys; sys.path.insert(0, 'daemons/sgpower')"
+
+[tool.pylint.format]
+max-line-length = 100
+
+# The device drivers are git submodules under src/sight/driver so they can be
+# fixed in place. Making them workspace members installs each under its own
+# name (pdu, bmc_dm, galil, nuvu) along with its dependencies, so daemons import
+# them as e.g. `from pdu.wti_nps import WtiNps`. They are not dependencies of
+# sight itself (a plain pip install would look for them on PyPI, where `pdu` is
+# an unrelated package), so install with `uv sync --all-packages`.
+[tool.uv.workspace]
+members = [
+    "src/sight/driver/pdu",
+    "src/sight/driver/bmc_dm",
+    "src/sight/driver/galil",
+    # nuvu keeps its Python package in a subfolder
+    "src/sight/driver/nuvu/python",
+]
+
+[tool.uv]
+# The drivers all pin hardware_device_base to v1.0.1 today; the override keeps
+# the resolve working if one of them drifts, since uv allows one URL per package.
+override-dependencies = [
+    "hardware_device_base @ git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1",
 ]

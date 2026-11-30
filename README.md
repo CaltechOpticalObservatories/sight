@@ -7,12 +7,77 @@ laser guide star adaptive optics relay for the Palomar 200-inch telescope.
 
 | Path | Contents |
 | --- | --- |
+| `src/sight/` | The `sight` Python package: the daemon base classes |
+| `src/sight/driver/` | Device drivers, as git submodules from [COO-Utilities](https://github.com/COO-Utilities) |
+| `daemons/<group>/` | Daemon scripts, one per device type, grouped by libby group (`sgpower`, ...) |
+| `config/<group>/` | One YAML config per daemon instance; `config/example/` has annotated templates |
+| `tests/` | Tests for the package and daemons, run against simulated hardware |
 | `docs/` | Sphinx documentation: the SIGHT design pages and the RTC build guide |
 | `nuvu_build/` | Nuvu HNü 128 EMCCD camera: SDK install, bring-up scripts, tests |
 | `bmc_build/` | BMC kilo-DM deformable mirror: SDK install, bring-up scripts, tests |
 | `fsm_build/` | Fast steering mirrors on the Galil controller: build outline and tests |
-| `tox.ini` | Docs build environments |
-| `.github/workflows/docs.yml` | Builds the docs on every push and PR, and publishes them to GitHub Pages from `main` |
+| `tox.ini` | Test, lint and docs environments |
+| `.github/workflows/` | Tests, lint and package build on every push and PR; the docs build, published to GitHub Pages from `main`; a nightly PR that moves the driver submodules to their latest commits |
+
+## Instrument control software
+
+SIGHT's non-real-time control follows the same layout as
+[HISPEC](https://github.com/CaltechOpticalObservatories/hispec). Each device is
+owned by one long-running daemon. Daemons, the sequencer and the GUIs talk to
+each other through [libby](https://github.com/CaltechOpticalObservatories/libby)
+keywords over RabbitMQ. The broker runs on hesperus (`sight.caltech.edu`).
+
+The real-time devices are the Nuvu WFS camera, the BMC DM and the FSM outputs on
+the Galil. Each one can be opened two ways: by its libby daemon through the
+Python driver, or by CACAO's real-time process through C. A device accepts one
+process at a time, so the two take turns. The daemon releases the device before
+the loop closes and takes it back after the loop opens. While CACAO holds a
+device, its daemon leaves the hardware alone. Those daemons are not written yet.
+
+| Daemon | Driver | Hardware | Instances |
+| --- | --- | --- | --- |
+| `sgpower/wti_pdu` | `pdu.wti_nps` | WTI NPS network power switch, over SSH | `sgpower_nps1` (rack) |
+
+### Setting up
+
+Clone with the driver submodules, then build the environment with
+[uv](https://docs.astral.sh/uv/). `--all-packages` also installs each driver
+under its own name (`pdu`, `bmc_dm`, `galil`, `nuvu`) with its dependencies:
+
+```bash
+git clone --recurse-submodules https://github.com/CaltechOpticalObservatories/sight.git
+cd sight
+uv sync --all-packages --extra dev
+```
+
+In an existing clone, run `git submodule update --init` first. The `galil`
+driver also needs Galil's `gclib`, which comes with the Galil software and is
+not on PyPI.
+
+### Running a daemon
+
+The broker login comes from `SIGHT_RABBITMQ_USER` and `SIGHT_RABBITMQ_PASSWORD`.
+Set `SIGHT_BROKER_HOST` to use a broker other than hesperus. A config names the
+environment variables that hold its device login (`*_env` keys), so credentials
+never go in git.
+
+```bash
+export SIGHT_NPS_USERNAME=... SIGHT_NPS1_PASSWORD=...
+uv run daemons/sgpower/wti_pdu -c config/sgpower/sgpower_nps1.yaml
+```
+
+### Adding a daemon instance
+
+A second unit of a supported device needs no new code. Add its config under
+`config/<group>/`, add a row to the table above, and start the daemon with that
+config.
+
+### Tests and lint
+
+```bash
+tox -e py      # tests, against simulated hardware
+tox -e lint    # pylint
+```
 
 ## Documentation
 

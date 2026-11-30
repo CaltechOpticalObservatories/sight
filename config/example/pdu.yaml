@@ -1,0 +1,32 @@
+# Example configuration for the WTI NPS PDU daemon
+#
+# Copy this file into the relevant group's config directory (config/sgpower/)
+#
+# Usage:
+#   daemons/sgpower/wti_pdu -c config/example/pdu.yaml
+
+peer_id: example_pdu
+group_id: example
+
+# Optional: the broker defaults to sight.caltech.edu, with credentials from
+# SIGHT_RABBITMQ_USER and SIGHT_RABBITMQ_PASSWORD. Set SIGHT_BROKER_HOST, or
+# give a URL here, to use another one.
+# rabbitmq_url: amqp://localhost
+
+hardware:
+  ip_address: 192.168.168.168
+  tcp_port: 22
+  outlet_count: 8
+  # Optional: the name each outlet should have on the NPS; the daemon warns at
+  # startup when one differs.
+  # outlet_names:
+  #   1: NuvuPSU
+  #   2: iKonPS29
+  # Name the environment variables that hold the login; prefer these to the
+  # inline username/password keys, so credentials stay out of the config.
+  username_env: SIGHT_NPS_USERNAME
+  password_env: SIGHT_NPS1_PASSWORD
+
+logging:
+  level: INFO
+  file: /tmp/example_pdu.log

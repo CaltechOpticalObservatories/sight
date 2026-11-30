@@ -1,0 +1,16 @@
+[submodule "src/sight/driver/pdu"]
+	path = src/sight/driver/pdu
+	url = https://github.com/COO-Utilities/pdu
+	branch = main
+[submodule "src/sight/driver/bmc_dm"]
+	path = src/sight/driver/bmc_dm
+	url = https://github.com/COO-Utilities/bmc_dm
+	branch = main
+[submodule "src/sight/driver/galil"]
+	path = src/sight/driver/galil
+	url = https://github.com/COO-Utilities/galil
+	branch = main
+[submodule "src/sight/driver/nuvu"]
+	path = src/sight/driver/nuvu
+	url = https://github.com/COO-Utilities/nuvu
+	branch = main
