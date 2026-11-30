@@ -2,7 +2,8 @@
 #
 # Outlet assignments follow the power control table in docs/network/index.md.
 #
-# Usage:
+# Deployed with `sight deploy sgpower_nps1` (see systemd/instances/). To run
+# it by hand instead:
 #   daemons/sgpower/wti_pdu -c config/sgpower/sgpower_nps1.yaml
 
 peer_id: nps1
@@ -25,7 +26,7 @@ hardware:
     3: PcellPSU
     4: OIMFSMPSU
   # SSH login. The values never appear here: these name environment variables
-  # the daemon reads, set in a root-only environment file on the host.
+  # the daemon reads, set in /etc/sight/secrets.env on the host.
   username_env: SIGHT_NPS_USERNAME
   password_env: SIGHT_NPS1_PASSWORD
 

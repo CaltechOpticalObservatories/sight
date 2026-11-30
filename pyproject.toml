@@ -15,6 +15,9 @@ dependencies = [
     # (non real time; the real-time loop is CACAO's)
     "libby[influxdb,otel]@git+https://github.com/CaltechOpticalObservatories/libby.git@libby-0.4.2",
     "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1",
+    # The `sight` operator command (deploy, start, stop, logs, doctor, ...);
+    # uv.lock records the exact commit
+    "instrumentctl@git+https://github.com/CaltechOpticalObservatories/instrumentctl.git",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +25,9 @@ dev = [
     "pytest>=8",
     "pylint>=3",
 ]
+
+[project.scripts]
+sight = "sight.cli:main"
 
 [project.urls]
 Repository = "https://github.com/CaltechOpticalObservatories/sight"
@@ -34,6 +40,9 @@ include = ["sight", "sight.*"]
 # names (see tool.uv.workspace), so they are not shipped inside sight
 exclude = ["sight.driver", "sight.driver.*"]
 namespaces = false
+
+[tool.setuptools.package-data]
+"sight.cli" = ["instrument.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -50,12 +59,14 @@ ignored-modules = [
     "galil",
     "gclib",
     "hardware_device_base",
+    "instrumentctl",
     "libby",
     "nuvu",
     "paramiko",
     "pdu",
     "pytest",
     "sight.driver",
+    "yaml",
 ]
 # Daemon scripts import their shared base from the same directory
 init-hook = "import sys; sys.path.insert(0, 'daemons/sgpower')"

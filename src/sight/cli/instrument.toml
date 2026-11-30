@@ -1,0 +1,37 @@
+# Identity of this instrument, read by instrumentctl through sight.cli.main.
+#
+# Paths follow from `name`: /opt/sight/app (the checkout), /opt/sight/venv,
+# /etc/sight, /var/log/sight, the sight@.service template unit and
+# /usr/local/sbin/sight-enable. A host overrides a directory with
+# SIGHT_REPO_DIR, _VENV_DIR, _ETC_DIR or _LOGS_DIR.
+#
+# Which credentials a host needs is deliberately not listed here. instrumentctl
+# derives it from the deployed configs (keys ending in _env), so it cannot go
+# stale the way a hand-written list does.
+
+[instrument]
+name = "sight"
+display_name = "SIGHT"
+# The account the daemons run as: hespy, the RTC's existing account, for now.
+# install adds it to ops_group and makes it the owner of /etc/sight,
+# /var/log/sight and the checkout. ops_group is the group whose members may
+# start, stop and deploy the daemons without a password.
+user = "hespy"
+ops_group = "sight-ops"
+# Instance files set SIGHT_DAEMON and SIGHT_HOST
+env_prefix = "SIGHT"
+docs_url = "https://caltechopticalobservatories.github.io/sight/operations/index.html"
+
+[help]
+# --help reads better with names an operator can actually type
+example_instance = "sgpower_nps1"
+example_subsystem = "sgpower"
+
+[secrets]
+# A config key ending in this names the variable holding a credential, never
+# the credential itself
+key_suffix = "_env"
+
+# No [telemetry] table yet: without backend_host, no host runs the libby
+# telemetry backend (Prometheus, Tempo, Loki). Add one once SIGHT decides
+# which host runs it; hesperus is the RTC, so probably not there.

@@ -7,8 +7,9 @@ from urllib.parse import quote
 from libby.daemon import LibbyDaemon
 
 # The SIGHT broker runs on hesperus, the RTC. Its credentials stay out of git:
-# set them in a root-only environment file on each host. A host that needs a
-# different broker (a test bench, say) names it in SIGHT_BROKER_HOST.
+# set them in /etc/sight/secrets.env, which every sight@ unit reads. A host
+# that needs a different broker (a test bench, say) names it in
+# SIGHT_BROKER_HOST.
 BROKER_HOST = "sight.caltech.edu"
 BROKER_HOST_ENV = "SIGHT_BROKER_HOST"
 BROKER_USER_ENV = "SIGHT_RABBITMQ_USER"

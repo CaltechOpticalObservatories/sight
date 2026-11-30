@@ -12,6 +12,7 @@ laser guide star adaptive optics relay for the Palomar 200-inch telescope.
 | `daemons/<group>/` | Daemon scripts, one per device type, grouped by libby group (`sgpower`, ...) |
 | `config/<group>/` | One YAML config per daemon instance; `config/example/` has annotated templates |
 | `tests/` | Tests for the package and daemons, run against simulated hardware |
+| `systemd/` | Instance files (which daemon runs where) and `install.sh`, the one-time host setup |
 | `docs/` | Sphinx documentation: the SIGHT design pages and the RTC build guide |
 | `nuvu_build/` | Nuvu HNü 128 EMCCD camera: SDK install, bring-up scripts, tests |
 | `bmc_build/` | BMC kilo-DM deformable mirror: SDK install, bring-up scripts, tests |
@@ -38,6 +39,12 @@ device, its daemon leaves the hardware alone. Those daemons are not written yet.
 | --- | --- | --- | --- |
 | `sgpower/wti_pdu` | `pdu.wti_nps` | WTI NPS network power switch, over SSH | `sgpower_nps1` (rack) |
 
+On a host, each daemon runs as a systemd service, managed with the `sight`
+command (`sight deploy`, `status`, `logs`, `doctor`, ...) from
+[instrumentctl](https://github.com/CaltechOpticalObservatories/instrumentctl).
+See [Running the SIGHT Daemons](https://caltechopticalobservatories.github.io/sight/operations/index.html)
+(`docs/operations/index.md`) for host setup and everyday use.
+
 ### Setting up
 
 Clone with the driver submodules, then build the environment with
@@ -54,9 +61,11 @@ In an existing clone, run `git submodule update --init` first. The `galil`
 driver also needs Galil's `gclib`, which comes with the Galil software and is
 not on PyPI.
 
-### Running a daemon
+### Running a daemon by hand
 
-The broker login comes from `SIGHT_RABBITMQ_USER` and `SIGHT_RABBITMQ_PASSWORD`.
+On a host, use `sight deploy` and `sight start`. To run one directly, for
+example on a bench: the broker login comes from `SIGHT_RABBITMQ_USER` and
+`SIGHT_RABBITMQ_PASSWORD`.
 Set `SIGHT_BROKER_HOST` to use a broker other than hesperus. A config names the
 environment variables that hold its device login (`*_env` keys), so credentials
 never go in git.
@@ -69,8 +78,8 @@ uv run daemons/sgpower/wti_pdu -c config/sgpower/sgpower_nps1.yaml
 ### Adding a daemon instance
 
 A second unit of a supported device needs no new code. Add its config under
-`config/<group>/`, add a row to the table above, and start the daemon with that
-config.
+`config/<group>/` and an instance file under `systemd/instances/`, then add a
+row to the table above. See "Adding an instance" in `docs/operations/index.md`.
 
 ### Tests and lint
 
