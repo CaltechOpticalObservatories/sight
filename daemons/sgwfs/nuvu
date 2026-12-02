@@ -2,16 +2,20 @@
 """
 Daemon for the SIGHT LGS wavefront sensor camera, a Nuvu HNü 128 EMCCD.
 
-It is the only process that opens the camera. Keywords give the camera's identity and
-temperatures, its connection, and a safe state; on stop the camera goes to the safe state
-and is closed. It never warms the detector by itself.
+It is the only process that opens the camera. Keywords give the camera's identity,
+temperatures, readout and gain settings, its connection and a safe state; on stop the
+camera goes to the safe state and is closed. It never warms the detector by itself.
+
+Keyword names are lowercase letters only; states start with 'is', and units are in each
+keyword's metadata rather than its name.
 
 Usage:
     daemons/sgwfs/nuvu -c config/sgwfs/sgwfs_nuvu.yaml
 """
 import argparse
 from collections.abc import Callable, Mapping
-from typing import Final
+from enum import IntEnum
+from typing import Any, Final
 
 # libnuvu must load before numpy, whose libstdc++ breaks it, so nuvu is imported first.
 # This script shares the driver package's name, which pylint takes for a self-import
@@ -19,6 +23,7 @@ from nuvu import (  # pylint: disable=import-self,no-name-in-module
     NuvuCamera,
     ShutterMode,
     Temperature,
+    TriggerMode,
     VersionType,
 )
 
@@ -26,6 +31,11 @@ from sight.driverdaemon import SightDriverDaemon
 
 # Opening the camera and loading readout mode 1 took about 17 s on hardware
 CONNECT_TIMEOUT_S: Final = 60.0
+# Coldest target for the air-cooled HNü 128 (certificate: -60 C on air, -65 C on liquid);
+# limits.min_target_temp in the config overrides it
+MIN_TARGET_TEMP_C: Final = -60.0
+PAIR_SEPARATOR: Final = ","
+LIST_SEPARATOR: Final = ";"
 
 
 def _required[Value](value: Value | None, what: str) -> Value:
@@ -52,6 +62,48 @@ def _temperature_keyword(component: Temperature) -> str:
     return component.name.lower().replace("_", "") + "temp"
 
 
+def _number(value: Any, where: str) -> float:
+    """Return value as a float, or raise naming the config key."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(f"{where} must be a number, got {value!r}")
+    return float(value)
+
+
+def _parse_pair(text: str) -> tuple[int, int]:
+    """Parse an 'x,y' keyword value into two integers."""
+    parts = text.split(PAIR_SEPARATOR)
+    if len(parts) != 2:
+        raise ValueError(f"expected 'x,y', got {text!r}")
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError as error:
+        raise ValueError(f"expected two integers as 'x,y', got {text!r}") from error
+
+
+def _check_pair(text: str) -> str | None:
+    """Return why text is not an 'x,y' pair of positive integers, or None."""
+    try:
+        pair = _parse_pair(text)
+    except ValueError as error:
+        return str(error)
+    return None if min(pair) >= 1 else f"binning must be at least 1, got {text!r}"
+
+
+def _choice_check(enum_cls: type[IntEnum], excluded: tuple[IntEnum, ...] = ()
+                  ) -> Callable[[str], str | None]:
+    """Return a validator accepting the lowercase names of enum_cls, except excluded."""
+    names = [member.name.lower() for member in enum_cls if member not in excluded]
+
+    def check(value: str) -> str | None:
+        return None if value.lower() in names else f"expected one of {', '.join(names)}"
+    return check
+
+
+def _check_not_negative(value: float) -> str | None:
+    """Return why value is negative, or None."""
+    return None if value >= 0 else f"must not be negative, got {value}"
+
+
 class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     """Daemon that owns the Nuvu camera and exposes it as libby keywords."""
 
@@ -59,6 +111,9 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         super().__init__()
         # Built in on_start, once libby has loaded the config
         self._camera: NuvuCamera | None = None
+        self._min_target_temp = MIN_TARGET_TEMP_C
+        # The cold guard the config asks for; every connect restores it
+        self._configured_cold_guard = True
 
     @property
     def camera(self) -> NuvuCamera:
@@ -82,12 +137,17 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                                                 source=f"{self.peer_id} hardware")
         # SightDriverDaemon expects the driver in controller, set once config is loaded
         self.controller = self._camera  # pylint: disable=attribute-defined-outside-init
+        self._configured_cold_guard = self._camera.em_gain_requires_cold
+        self._min_target_temp = _number(
+            self.get_config("limits.min_target_temp", MIN_TARGET_TEMP_C),
+            "limits.min_target_temp")
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_temperature_keywords()
+        self._register_readout_keywords()
+        self._register_gain_keywords()
 
-        # The driver logs the camera it connected to
-        self.camera.connect()
+        self._connect()
         if not self._connected():
             self.logger.warning("Camera not available; starting disconnected")
 
@@ -143,8 +203,16 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         registry.float("targettemp",
                        getter=lambda: _required(self.camera.get_target_temperature(),
                                                 "its target temperature"),
+                       setter=lambda temp: _confirm(self.camera.set_target_temperature(temp),
+                                                    f"accept target {temp} C"),
+                       validator=self._check_target_temp,
                        units="C",
-                       description="Detector target temperature.")
+                       description="Detector target temperature; the camera ramps to it. "
+                                   "Refused below mintargettemp.")
+        registry.float("mintargettemp",
+                       getter=lambda: self._min_target_temp,
+                       units="C",
+                       description="Coldest target temperature targettemp accepts.")
         registry.float("safeshutdowntemp",
                        getter=lambda: _required(self.camera.get_safe_shutdown_temperature(),
                                                 "a safe shutdown temperature"),
@@ -156,13 +224,129 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         return lambda: _required(self.camera.get_temperature(component),
                                  f"its {component.name.lower()} temperature")
 
+    def _check_target_temp(self, temp: float) -> str | None:
+        if temp < self._min_target_temp:
+            return f"target {temp} C is below mintargettemp {self._min_target_temp} C"
+        return None
+
+    def _register_readout_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.int("readoutmode",
+                     getter=self._readout_mode,
+                     setter=lambda mode: _confirm(self.camera.set_readout_mode(mode),
+                                                  f"select readout mode {mode}"),
+                     description="Readout mode number, see readoutmodes. Selecting one resets "
+                                 "EM gain, analog gain and offset, binning and ROI.")
+        registry.string("readoutmodes",
+                        getter=self._readout_modes,
+                        description="Available readout modes as 'number=name', "
+                                    f"separated by '{LIST_SEPARATOR}'.")
+        registry.float("readouttime",
+                       getter=lambda: _required(self.camera.get_readout_time(), "its readout time"),
+                       units="ms",
+                       description="Readout time for the current settings.")
+        registry.float("exposuretime",
+                       getter=lambda: _required(self.camera.get_exposure_time(),
+                                                "its exposure time"),
+                       setter=lambda ms: _confirm(self.camera.set_exposure_time(ms),
+                                                  f"accept exposure time {ms} ms"),
+                       validator=_check_not_negative,
+                       units="ms",
+                       description="Exposure time.")
+        registry.float("waitingtime",
+                       getter=lambda: _required(self.camera.get_waiting_time(),
+                                                "its waiting time"),
+                       setter=lambda ms: _confirm(self.camera.set_waiting_time(ms),
+                                                  f"accept waiting time {ms} ms"),
+                       validator=_check_not_negative,
+                       units="ms",
+                       description="Waiting time between frames.")
+        registry.string("triggermode",
+                        getter=self._trigger_mode,
+                        setter=lambda mode: _confirm(self.camera.set_trigger_mode(mode),
+                                                     f"select trigger mode {mode}"),
+                        validator=_choice_check(TriggerMode),
+                        description="Trigger mode: internal, or an external or continuous "
+                                    "mode by edge, e.g. ext_low_high.")
+        registry.string("shutter",
+                        getter=self._shutter_mode,
+                        setter=lambda mode: _confirm(self.camera.set_shutter_mode(mode),
+                                                     f"set the shutter to {mode}"),
+                        validator=_choice_check(ShutterMode, excluded=(ShutterMode.NOT_SET,)),
+                        description="Shutter mode: open, close or auto.")
+        registry.string("binning",
+                        getter=lambda: PAIR_SEPARATOR.join(
+                            str(value) for value in _required(self.camera.get_binning(),
+                                                              "its binning")),
+                        setter=lambda text: _confirm(self.camera.set_binning(*_parse_pair(text)),
+                                                     f"set binning {text}"),
+                        validator=_check_pair,
+                        description="On-chip binning as 'x,y'.")
+
+    def _readout_mode(self) -> int:
+        mode = _required(self.camera.get_readout_mode(), "its readout mode")
+        return int(mode["mode"])
+
+    def _trigger_mode(self) -> str:
+        mode, _images_per_trigger = _required(self.camera.get_trigger_mode(), "its trigger mode")
+        return mode.lower()
+
+    def _shutter_mode(self) -> str:
+        return _required(self.camera.get_shutter_mode(), "its shutter mode").lower()
+
+    def _readout_modes(self) -> str:
+        modes = self.camera.get_readout_modes()
+        if not modes:
+            raise RuntimeError("camera did not report its readout modes; see the daemon log")
+        return LIST_SEPARATOR.join(f"{mode['mode']}={mode['ampli_name']}" for mode in modes)
+
+    def _register_gain_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.int("emgain",
+                     getter=lambda: _required(self.camera.get_em_gain(), "its EM gain"),
+                     setter=lambda gain: _confirm(self.camera.set_em_gain(gain),
+                                                  f"accept EM gain {gain}"),
+                     description="Calibrated EM gain. Refused above emgainlimit, and above its "
+                                 "minimum while the CCD is warmer than emgainmaxccdtemp unless "
+                                 "emgaincoldguard is false.")
+        registry.int("emgainlimit",
+                     getter=lambda: self.camera.em_gain_limit,
+                     description="Highest calibrated EM gain emgain accepts, from the config.")
+        registry.bool("emgaincoldguard",
+                      getter=lambda: self.camera.em_gain_requires_cold,
+                      setter=lambda enabled: setattr(self.camera, "em_gain_requires_cold", enabled),
+                      description="Refuse EM gain above its minimum on a warm CCD. Turning it "
+                                  "off is logged; every connect restores the config's value.")
+        registry.float("emgainmaxccdtemp",
+                       getter=lambda: self.camera.em_gain_max_ccd_temp,
+                       units="C",
+                       description="Warmest CCD temperature at which emgain may go above its "
+                                   "minimum, from the config.")
+        registry.int("analoggain",
+                     getter=lambda: _required(self.camera.get_analog_gain(), "its analog gain"),
+                     setter=lambda gain: _confirm(self.camera.set_analog_gain(gain),
+                                                  f"accept analog gain {gain}"),
+                     description="Analog gain.")
+        registry.int("analogoffset",
+                     getter=lambda: _required(self.camera.get_analog_offset(),
+                                              "its analog offset"),
+                     setter=lambda offset: _confirm(self.camera.set_analog_offset(offset),
+                                                    f"accept analog offset {offset}"),
+                     description="Analog offset.")
+
     def _set_connected(self, connect: bool) -> None:
         if not connect:
             _raise_if_failed("disconnect", self._close())
             return
         if not self._connected():
-            self.camera.connect()
+            self._connect()
         _confirm(self._connected(), "connect")
+
+    def _connect(self) -> None:
+        # A guard switched off by keyword lasts only until the next connect
+        self.camera.em_gain_requires_cold = self._configured_cold_guard
+        # The driver logs the camera it connected to
+        self.camera.connect()
 
     def _safe(self) -> None:
         # Refuse rather than report success: a camera the daemon cannot reach may be unsafe

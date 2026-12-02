@@ -50,8 +50,12 @@ def nuvu_config() -> dict[str, Any]:
 
 
 @pytest.fixture
-def make_daemon(fake_sdk: FakeSdk) -> Callable[[dict[str, Any]], Any]:  # pylint: disable=unused-argument
-    """Build a NuvuDaemon from a config, with a keyword registry in place of the broker."""
+def make_daemon(fake_sdk: FakeSdk  # pylint: disable=unused-argument
+                ) -> Callable[[dict[str, Any]], Any]:
+    """Build a NuvuDaemon from a config, with a keyword registry in place of the broker.
+
+    Depends on fake_sdk so every driver the daemon builds loads the fake.
+    """
     module = load_daemon_script("nuvu")
 
     def build(config: dict[str, Any]) -> Any:
