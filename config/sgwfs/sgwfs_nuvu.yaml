@@ -1,0 +1,25 @@
+# SIGHT LGS wavefront sensor camera: Nuvu HNü 128 EMCCD on the EDT VisionLink F1
+#
+# Usage:
+#   daemons/sgwfs/nuvu -c config/sgwfs/sgwfs_nuvu.yaml
+#
+# The hardware section has the nuvu driver's config keys (see the driver's
+# configs/example.toml); unknown keys stop the daemon at start.
+
+peer_id: nuvu
+group_id: sgwfs
+
+hardware:
+  camera:
+    serial_number: SN06283454   # connect refuses any other camera
+    unit: 0                     # EDT board
+    channel: 0                  # Camera Link on channel 0; channel 1 is a floating input
+    nbr_buffers: 4
+  em_gain:
+    limit: 1000                 # Nuvu: stay below 1000 unless photon counting
+    allow_raw: false
+    requires_cold: true         # refuse EM gain above its minimum on a warm CCD
+    max_ccd_temp: -30.0         # C; warmest CCD temperature that counts as cold
+
+logging:
+  level: INFO

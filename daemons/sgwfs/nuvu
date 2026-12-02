@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+Daemon for the SIGHT LGS wavefront sensor camera, a Nuvu HNü 128 EMCCD.
+
+It is the only process that opens the camera. Keywords give the camera's identity and
+temperatures, its connection, and a safe state; on stop the camera goes to the safe state
+and is closed. It never warms the detector by itself.
+
+Usage:
+    daemons/sgwfs/nuvu -c config/sgwfs/sgwfs_nuvu.yaml
+"""
+import argparse
+from collections.abc import Callable, Mapping
+from typing import Final
+
+# libnuvu must load before numpy, whose libstdc++ breaks it, so nuvu is imported first.
+# This script shares the driver package's name, which pylint takes for a self-import
+from nuvu import (  # pylint: disable=import-self,no-name-in-module
+    NuvuCamera,
+    ShutterMode,
+    Temperature,
+    VersionType,
+)
+
+from sight.driverdaemon import SightDriverDaemon
+
+# Opening the camera and loading readout mode 1 took about 17 s on hardware
+CONNECT_TIMEOUT_S: Final = 60.0
+
+
+def _required[Value](value: Value | None, what: str) -> Value:
+    """Return value, or raise for the keyword reply when the driver reported a failure."""
+    if value is None:
+        raise RuntimeError(f"camera did not report {what}; see the daemon log")
+    return value
+
+
+def _confirm(ok: bool, action: str) -> None:
+    """Raise for the keyword reply when the driver refused an action."""
+    if not ok:
+        raise RuntimeError(f"camera did not {action}; see the daemon log")
+
+
+def _raise_if_failed(action: str, failures: list[str]) -> None:
+    """Raise one error listing every failed step of action."""
+    if failures:
+        raise RuntimeError(f"{action} incomplete: " + "; ".join(failures))
+
+
+def _temperature_keyword(component: Temperature) -> str:
+    """Keyword name for a component temperature, e.g. POWER_SUPPLY -> powersupplytemp."""
+    return component.name.lower().replace("_", "") + "temp"
+
+
+class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
+    """Daemon that owns the Nuvu camera and exposes it as libby keywords."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Built in on_start, once libby has loaded the config
+        self._camera: NuvuCamera | None = None
+
+    @property
+    def camera(self) -> NuvuCamera:
+        """The camera driver, built from the hardware section of the config in on_start."""
+        if self._camera is None:
+            raise RuntimeError("the camera is not configured; the daemon has not started")
+        return self._camera
+
+    def on_start(self) -> None:
+        """Build the driver from config, register keywords, then try to connect.
+
+        A bad hardware section stops the daemon; a camera that is off or missing does not,
+        so its keywords stay available and isconnected can retry.
+        """
+        settings = self.get_config("hardware") or {}
+        if not isinstance(settings, Mapping):
+            raise TypeError("hardware must be a mapping of camera and em_gain settings")
+        # A child of the daemon's logger inherits libby's handler, so the driver logs into
+        # the daemon's log instead of opening a log file of its own
+        self._camera = NuvuCamera.from_settings(settings, logfile=f"{self.logger.name}.driver",
+                                                source=f"{self.peer_id} hardware")
+        # SightDriverDaemon expects the driver in controller, set once config is loaded
+        self.controller = self._camera  # pylint: disable=attribute-defined-outside-init
+        self._register_daemon_keywords()
+        self._register_identity_keywords()
+        self._register_temperature_keywords()
+
+        # The driver logs the camera it connected to
+        self.camera.connect()
+        if not self._connected():
+            self.logger.warning("Camera not available; starting disconnected")
+
+    def on_stop(self) -> None:
+        """Make the camera safe and close it; failures are logged, as nobody is left to ask."""
+        self._close()
+
+    def _register_daemon_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.bool("isconnected",
+                      getter=self._connected,
+                      setter=self._set_connected,
+                      timeout_s=CONNECT_TIMEOUT_S,
+                      description="Daemon's connection to the camera; write true to connect, "
+                                  "false to make the camera safe and close it.")
+        registry.string("status",
+                        getter=self._status,
+                        description="Status of the camera driver as a (code, message) string.")
+        registry.trigger("safe",
+                         action=self._safe,
+                         description="Bring EM gain to its minimum, close the shutter and "
+                                     "stop any acquisition. Does not warm the detector.")
+        registry.trigger("shutdown",
+                         action=self._shutdown,
+                         description="Make the camera safe, close it and stop this daemon.")
+
+    def _register_identity_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("serialnumber",
+                        getter=lambda: _required(self.camera.get_serial_number(),
+                                                 "its serial number"),
+                        description="Camera serial number.")
+        registry.string("model",
+                        getter=lambda: _required(self.camera.get_model(), "its model"),
+                        description="Camera model.")
+        registry.string("detector",
+                        getter=lambda: _required(self.camera.get_detector_type(),
+                                                 "its detector type"),
+                        description="Detector type.")
+        registry.string("firmware",
+                        getter=lambda: _required(self.camera.get_version(VersionType.FIRMWARE),
+                                                 "its firmware version"),
+                        description="Camera firmware version.")
+
+    def _register_temperature_keywords(self) -> None:
+        registry = self.keyword_registry
+        for component in Temperature:
+            registry.float(_temperature_keyword(component),
+                           getter=self._temperature_getter(component),
+                           units="C",
+                           description=f"{component.name.replace('_', ' ').capitalize()} "
+                                       "temperature.")
+        registry.float("targettemp",
+                       getter=lambda: _required(self.camera.get_target_temperature(),
+                                                "its target temperature"),
+                       units="C",
+                       description="Detector target temperature.")
+        registry.float("safeshutdowntemp",
+                       getter=lambda: _required(self.camera.get_safe_shutdown_temperature(),
+                                                "a safe shutdown temperature"),
+                       units="C",
+                       description="Detector temperature above which the camera may be "
+                                   "powered off.")
+
+    def _temperature_getter(self, component: Temperature) -> Callable[[], float]:
+        return lambda: _required(self.camera.get_temperature(component),
+                                 f"its {component.name.lower()} temperature")
+
+    def _set_connected(self, connect: bool) -> None:
+        if not connect:
+            _raise_if_failed("disconnect", self._close())
+            return
+        if not self._connected():
+            self.camera.connect()
+        _confirm(self._connected(), "connect")
+
+    def _safe(self) -> None:
+        # Refuse rather than report success: a camera the daemon cannot reach may be unsafe
+        _confirm(self._connected(), "respond: the daemon is not connected to it")
+        _raise_if_failed("safe", self._make_safe())
+
+    def _make_safe(self) -> list[str]:
+        """Bring EM gain to its minimum, close the shutter and stop any acquisition.
+
+        Every step runs even when an earlier one fails; returns the failed steps.
+        """
+        if not self._connected():
+            return []
+        steps: tuple[tuple[str, Callable[[], bool]], ...] = (
+            ("bring EM gain to its minimum", self._em_gain_to_minimum),
+            ("close the shutter", lambda: self.camera.set_shutter_mode(ShutterMode.CLOSE)),
+            ("stop the acquisition", self._stop_acquisition),
+        )
+        failures = [f"could not {action}" for action, step in steps if not step()]
+        for failure in failures:
+            self.logger.error("Safe state: %s", failure)
+        return failures
+
+    def _em_gain_to_minimum(self) -> bool:
+        camera = self.camera
+        # The SDK refuses calibrated gain outside its temperature range, so there is
+        # nothing to set; the bring-up harness does the same
+        if not camera.is_em_gain_available():
+            return True
+        gain_range = camera.get_em_gain_range()
+        if gain_range is None:
+            return False
+        minimum = gain_range[0]
+        return camera.get_em_gain() == minimum or camera.set_em_gain(minimum)
+
+    def _stop_acquisition(self) -> bool:
+        # An unknown state (None) counts as acquiring
+        return self.camera.is_acquiring() is False or self.camera.abort()
+
+    def _close(self) -> list[str]:
+        """Make the camera safe, then close it; returns the failed steps."""
+        if not self._connected():
+            return []
+        failures = self._make_safe()
+        self.camera.disconnect()
+        if self._connected():
+            failures.append("could not close the camera")
+            self.logger.error("Could not close the camera")
+        return failures
+
+    def _shutdown(self) -> None:
+        """Stop the daemon; on_stop makes the camera safe and closes it."""
+        self.logger.info("Shutting down on keyword request")
+        self.request_stop()
+
+
+def main() -> None:
+    """Run the daemon from a config file."""
+    parser = argparse.ArgumentParser(description="SIGHT Nuvu HNü 128 camera daemon")
+    parser.add_argument("-c", "--config", required=True,
+                        help="path to the daemon config (YAML or JSON)")
+    args = parser.parse_args()
+    NuvuDaemon.from_config_file(args.config).serve()
+
+
+if __name__ == "__main__":
+    main()
