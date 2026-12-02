@@ -1,0 +1,744 @@
+#!/usr/bin/env python3
+"""
+Daemon for the SIGHT LGS wavefront sensor camera, a Nuvu HNü 128 EMCCD.
+
+It is the only process that opens the camera. Keywords give the camera's identity,
+temperatures, readout and gain settings, its connection and a safe state; on stop the
+camera goes to the safe state and is closed. It never warms the detector by itself: the
+warmup keyword does, and warmupstatus says when the camera may be powered off.
+
+It keeps the ImageStreamIO frame stream (nuvu_frame) matching the camera: created when
+missing, replaced when it no longer fits, with the camera settings in its keywords. It
+starts and stops the frame source that fills it, and pauses the source around every
+setting change, so settings change safely while streaming.
+
+Keyword names are lowercase letters only; states start with 'is', and units are in each
+keyword's metadata rather than its name.
+
+Usage:
+    daemons/sgwfs/nuvu -c config/sgwfs/sgwfs_nuvu.yaml
+"""
+import argparse
+import logging
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from enum import IntEnum, StrEnum
+from typing import Any, Final
+
+# libnuvu must load before numpy, whose libstdc++ breaks it, so nuvu is imported first.
+# This script shares the driver package's name, which pylint takes for a self-import
+from nuvu import (  # pylint: disable=import-self,no-name-in-module
+    NuvuCamera,
+    ShutterMode,
+    Temperature,
+    TriggerMode,
+    VersionType,
+)
+
+# isort: split
+from image_stream import Keyword, StreamError
+from nuvu_frames import Frames, SourceName, check_source
+
+from sight.driverdaemon import SightDriverDaemon
+
+# Opening the camera and loading readout mode 1 took about 17 s on hardware
+CONNECT_TIMEOUT_S: Final = 60.0
+# Coldest target for the air-cooled HNü 128 (certificate: -60 C on air, -65 C on liquid);
+# limits.min_target_temp in the config overrides it
+MIN_TARGET_TEMP_C: Final = -60.0
+PAIR_SEPARATOR: Final = ","
+LIST_SEPARATOR: Final = ";"
+WARMUP_POLL_S: Final = 2.0
+# Warming from -85 C (liquid cooling) to -60 C takes minutes; half an hour means the SDK is not
+# warming the detector
+WARMUP_TIMEOUT_S: Final = 1800.0
+SECONDS_PER_MINUTE: Final = 60
+
+
+def _started[Part](part: Part | None, what: str) -> Part:
+    """Return a part on_start builds from the config, or raise if it has not run."""
+    if part is None:
+        raise RuntimeError(f"the {what} is not configured; the daemon has not started")
+    return part
+
+
+def _required[Value](value: Value | None, what: str) -> Value:
+    """Return value, or raise for the keyword reply when the driver reported a failure."""
+    if value is None:
+        raise RuntimeError(f"camera did not report {what}; see the daemon log")
+    return value
+
+
+def _confirm(ok: bool, action: str) -> None:
+    """Raise for the keyword reply when the driver refused an action."""
+    if not ok:
+        raise RuntimeError(f"camera did not {action}; see the daemon log")
+
+
+def _raise_if_failed(action: str, failures: list[str]) -> None:
+    """Raise one error listing every failed step of action."""
+    if failures:
+        raise RuntimeError(f"{action} incomplete: " + "; ".join(failures))
+
+
+def _temperature_keyword(component: Temperature) -> str:
+    """Keyword name for a component temperature, e.g. POWER_SUPPLY -> powersupplytemp."""
+    return component.name.lower().replace("_", "") + "temp"
+
+
+def _number(value: Any, where: str) -> float:
+    """Return value as a float, or raise naming the config key."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(f"{where} must be a number, got {value!r}")
+    return float(value)
+
+
+def _parse_pair(text: str) -> tuple[int, int]:
+    """Parse an 'x,y' keyword value into two integers."""
+    parts = text.split(PAIR_SEPARATOR)
+    if len(parts) != 2:
+        raise ValueError(f"expected 'x,y', got {text!r}")
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError as error:
+        raise ValueError(f"expected two integers as 'x,y', got {text!r}") from error
+
+
+def _check_pair(text: str) -> str | None:
+    """Return why text is not an 'x,y' pair of positive integers, or None."""
+    try:
+        pair = _parse_pair(text)
+    except ValueError as error:
+        return str(error)
+    return None if min(pair) >= 1 else f"binning must be at least 1, got {text!r}"
+
+
+def _choice_check(enum_cls: type[IntEnum], excluded: tuple[IntEnum, ...] = ()
+                  ) -> Callable[[str], str | None]:
+    """Return a validator accepting the lowercase names of enum_cls, except excluded."""
+    names = [member.name.lower() for member in enum_cls if member not in excluded]
+
+    def check(value: str) -> str | None:
+        return None if value.lower() in names else f"expected one of {', '.join(names)}"
+    return check
+
+
+def _check_not_negative(value: float) -> str | None:
+    """Return why value is negative, or None."""
+    return None if value >= 0 else f"must not be negative, got {value}"
+
+
+class WarmupState(StrEnum):
+    """Where the warm-up is."""
+
+    IDLE = "idle"
+    WARMING = "warming"
+    READY = "ready to power off"
+    FAILED = "failed"
+
+
+class Warmup:
+    """Starts the SDK's warm-up and watches the CCD until it is safe to power off.
+
+    Below -60 C the detector must not warm up on its own, so the camera is powered off only
+    once the CCD is at or above its safe shutdown temperature. Warming takes minutes, longer
+    than a keyword reply may take, hence the thread.
+    """
+
+    def __init__(self, camera: NuvuCamera, logger: logging.Logger) -> None:
+        self._camera = camera
+        self._logger = logger
+        # One attribute, so the handler thread never sees a state with another's detail
+        self._report = (WarmupState.IDLE, "")
+        self._thread: threading.Thread | None = None
+        self._stopping = threading.Event()
+
+    @property
+    def status(self) -> str:
+        """The state, with the CCD and safe temperatures or a reason when there are any."""
+        state, detail = self._report
+        return f"{state}: {detail}" if detail else str(state)
+
+    @property
+    def warming(self) -> bool:
+        """True while the warm-up is being watched."""
+        return self._report[0] is WarmupState.WARMING
+
+    def start(self) -> None:
+        """Ask the SDK to warm the detector and start watching the CCD."""
+        if self.warming:
+            return
+        self.reset()
+        _confirm(self._camera.prepare_shutdown(blocking=False), "start warming up")
+        self._logger.info("Warming the detector for power-off")
+        self._report = (WarmupState.WARMING, "started")
+        self._thread = threading.Thread(target=self._watch, name="nuvu-warmup", daemon=True)
+        self._thread.start()
+
+    def stop(self, why: str) -> None:
+        """Stop watching; a warm-up not yet done is reported as failed, with why."""
+        self._join()
+        if self.warming:
+            self._report = (WarmupState.FAILED, f"stopped watching before the CCD was safe ({why})")
+            self._logger.warning("Warm-up %s", self.status)
+
+    def reset(self) -> None:
+        """Stop watching and forget the outcome, e.g. once the camera may cool again."""
+        self._join()
+        self._report = (WarmupState.IDLE, "")
+
+    def _join(self) -> None:
+        if self._thread is None:
+            return
+        self._stopping.set()
+        self._thread.join()
+        self._thread = None
+        self._stopping.clear()
+
+    def _watch(self) -> None:
+        deadline = time.monotonic() + WARMUP_TIMEOUT_S
+        while not self._safe_now():
+            if time.monotonic() > deadline:
+                minutes = WARMUP_TIMEOUT_S / SECONDS_PER_MINUTE
+                reason = f"CCD still too cold after {minutes:.0f} min ({self._report[1]})"
+                self._report = (WarmupState.FAILED, reason)
+                self._logger.error("Warm-up %s", self.status)
+                return
+            if self._stopping.wait(WARMUP_POLL_S):
+                return
+        self._logger.info("Warm-up %s", self.status)
+
+    def _safe_now(self) -> bool:
+        ccd = self._camera.get_temperature(Temperature.CCD)
+        safe = self._camera.get_safe_shutdown_temperature()
+        # An unknown temperature is never taken as safe
+        if ccd is None or safe is None:
+            self._report = (WarmupState.WARMING, "CCD or safe shutdown temperature unavailable")
+            return False
+        temperatures = f"CCD {ccd:.1f} C, safe from {safe:.1f} C"
+        if ccd >= safe:
+            self._report = (WarmupState.READY, temperatures)
+            return True
+        self._report = (WarmupState.WARMING, temperatures)
+        return False
+
+
+class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
+    """Daemon that owns the Nuvu camera and exposes it as libby keywords."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Built in on_start, once libby has loaded the config
+        self._camera: NuvuCamera | None = None
+        self._frames: Frames | None = None
+        self._warmup: Warmup | None = None
+        self._min_target_temp = MIN_TARGET_TEMP_C
+        # The cold guard the config asks for; every connect restores it
+        self._configured_cold_guard = True
+
+    @property
+    def camera(self) -> NuvuCamera:
+        """The camera driver, built from the hardware section of the config."""
+        return _started(self._camera, "camera")
+
+    @property
+    def frames(self) -> Frames:
+        """The frame stream and its sources, built from the frames section of the config."""
+        return _started(self._frames, "frame stream")
+
+    @property
+    def warmup(self) -> Warmup:
+        """The warm-up worker."""
+        return _started(self._warmup, "warm-up")
+
+    def on_start(self) -> None:
+        """Build the driver from config, register keywords, then try to connect.
+
+        A bad hardware section stops the daemon; a camera that is off or missing does not,
+        so its keywords stay available and isconnected can retry.
+        """
+        settings = self.get_config("hardware") or {}
+        if not isinstance(settings, Mapping):
+            raise TypeError("hardware must be a mapping of camera and em_gain settings")
+        # A child of the daemon's logger inherits libby's handler, so the driver logs into
+        # the daemon's log instead of opening a log file of its own
+        self._camera = NuvuCamera.from_settings(settings, logfile=f"{self.logger.name}.driver",
+                                                source=f"{self.peer_id} hardware")
+        # SightDriverDaemon expects the driver in controller, set once config is loaded
+        self.controller = self._camera  # pylint: disable=attribute-defined-outside-init
+        self._configured_cold_guard = self._camera.em_gain_requires_cold
+        self._min_target_temp = _number(
+            self.get_config("limits.min_target_temp", MIN_TARGET_TEMP_C),
+            "limits.min_target_temp")
+        self._frames = Frames(self.get_config("frames") or {}, self._camera, self.logger)
+        self._warmup = Warmup(self._camera, self.logger)
+        self._register_daemon_keywords()
+        self._register_identity_keywords()
+        self._register_temperature_keywords()
+        self._register_readout_keywords()
+        self._register_gain_keywords()
+        self._register_stream_keywords()
+        self._register_streaming_keywords()
+        self._register_warmup_keywords()
+
+        self._connect()
+        if not self._connected():
+            self.logger.warning("Camera not available; starting disconnected")
+
+    def on_stop(self) -> None:
+        """Make the camera safe and close it; failures are logged, as nobody is left to ask.
+
+        Streaming stops first; the frame stream stays for its readers.
+        """
+        self._close()
+        if self._frames is not None:
+            self._frames.close()
+
+    def _register_daemon_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.bool("isconnected",
+                      getter=self._connected,
+                      setter=self._set_connected,
+                      timeout_s=CONNECT_TIMEOUT_S,
+                      description="Daemon's connection to the camera; write true to connect, "
+                                  "false to make the camera safe and close it.")
+        registry.string("status",
+                        getter=self._status,
+                        description="Status of the camera driver as a (code, message) string.")
+        registry.trigger("safe",
+                         action=self._safe,
+                         description="Stop streaming, bring EM gain to its minimum, close the "
+                                     "shutter and stop any acquisition. Does not warm the "
+                                     "detector.")
+        registry.trigger("shutdown",
+                         action=self._shutdown,
+                         description="Make the camera safe, close it and stop this daemon.")
+
+    def _register_identity_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("serialnumber",
+                        getter=lambda: _required(self.camera.get_serial_number(),
+                                                 "its serial number"),
+                        description="Camera serial number.")
+        registry.string("model",
+                        getter=lambda: _required(self.camera.get_model(), "its model"),
+                        description="Camera model.")
+        registry.string("detector",
+                        getter=lambda: _required(self.camera.get_detector_type(),
+                                                 "its detector type"),
+                        description="Detector type.")
+        registry.string("firmware",
+                        getter=lambda: _required(self.camera.get_version(VersionType.FIRMWARE),
+                                                 "its firmware version"),
+                        description="Camera firmware version.")
+
+    def _register_temperature_keywords(self) -> None:
+        registry = self.keyword_registry
+        for component in Temperature:
+            registry.float(_temperature_keyword(component),
+                           getter=self._temperature_getter(component),
+                           units="C",
+                           description=f"{component.name.replace('_', ' ').capitalize()} "
+                                       "temperature.")
+        registry.float("targettemp",
+                       getter=lambda: _required(self.camera.get_target_temperature(),
+                                                "its target temperature"),
+                       setter=self._set_target_temp,
+                       validator=self._check_target_temp,
+                       units="C",
+                       description="Detector target temperature; the camera ramps to it. "
+                                   "Refused below mintargettemp and during a warm-up.")
+        registry.float("mintargettemp",
+                       getter=lambda: self._min_target_temp,
+                       units="C",
+                       description="Coldest target temperature targettemp accepts.")
+        registry.float("safeshutdowntemp",
+                       getter=lambda: _required(self.camera.get_safe_shutdown_temperature(),
+                                                "a safe shutdown temperature"),
+                       units="C",
+                       description="Detector temperature above which the camera may be "
+                                   "powered off.")
+
+    def _temperature_getter(self, component: Temperature) -> Callable[[], float]:
+        return lambda: _required(self.camera.get_temperature(component),
+                                 f"its {component.name.lower()} temperature")
+
+    def _set_target_temp(self, temp: float) -> None:
+        self._refuse_while_warming("change the target temperature")
+        _confirm(self.camera.set_target_temperature(temp), f"accept target {temp} C")
+        # The camera may cool again, so an earlier warm-up no longer counts
+        self.warmup.reset()
+
+    def _check_target_temp(self, temp: float) -> str | None:
+        if temp < self._min_target_temp:
+            return f"target {temp} C is below mintargettemp {self._min_target_temp} C"
+        return None
+
+    def _register_readout_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.int("readoutmode",
+                     getter=self._readout_mode,
+                     setter=lambda mode: self._apply(self.camera.set_readout_mode, mode,
+                                                       action=f"select readout mode {mode}"),
+                     description="Readout mode number, see readoutmodes. Selecting one resets "
+                                 "EM gain, analog gain and offset, binning and ROI.")
+        registry.string("readoutmodes",
+                        getter=self._readout_modes,
+                        description="Available readout modes as 'number=name', "
+                                    f"separated by '{LIST_SEPARATOR}'.")
+        registry.float("readouttime",
+                       getter=lambda: _required(self.camera.get_readout_time(), "its readout time"),
+                       units="ms",
+                       description="Readout time for the current settings.")
+        registry.float("exposuretime",
+                       getter=lambda: _required(self.camera.get_exposure_time(),
+                                                "its exposure time"),
+                       setter=lambda ms: self._apply(self.camera.set_exposure_time, ms,
+                                                       action=f"accept exposure time {ms} ms"),
+                       validator=_check_not_negative,
+                       units="ms",
+                       description="Exposure time.")
+        registry.float("waitingtime",
+                       getter=lambda: _required(self.camera.get_waiting_time(),
+                                                "its waiting time"),
+                       setter=lambda ms: self._apply(self.camera.set_waiting_time, ms,
+                                                       action=f"accept waiting time {ms} ms"),
+                       validator=_check_not_negative,
+                       units="ms",
+                       description="Waiting time between frames.")
+        registry.string("triggermode",
+                        getter=self._trigger_mode,
+                        setter=lambda mode: self._apply(self.camera.set_trigger_mode, mode,
+                                                          action=f"select trigger mode {mode}"),
+                        validator=_choice_check(TriggerMode),
+                        description="Trigger mode: internal, or an external or continuous "
+                                    "mode by edge, e.g. ext_low_high.")
+        registry.string("shutter",
+                        getter=self._shutter_mode,
+                        setter=lambda mode: _confirm(self.camera.set_shutter_mode(mode),
+                                                     f"set the shutter to {mode}"),
+                        validator=_choice_check(ShutterMode, excluded=(ShutterMode.NOT_SET,)),
+                        description="Shutter mode: open, close or auto.")
+        registry.string("binning",
+                        getter=self._binning,
+                        setter=lambda text: self._apply(
+                            self.camera.set_binning, *_parse_pair(text),
+                            action=f"set binning {text}"),
+                        validator=_check_pair,
+                        description="On-chip binning as 'x,y'.")
+
+    def _binning(self) -> str:
+        binning = _required(self.camera.get_binning(), "its binning")
+        return PAIR_SEPARATOR.join(str(value) for value in binning)
+
+    def _readout_mode(self) -> int:
+        mode = _required(self.camera.get_readout_mode(), "its readout mode")
+        return int(mode["mode"])
+
+    def _trigger_mode(self) -> str:
+        mode, _images_per_trigger = _required(self.camera.get_trigger_mode(), "its trigger mode")
+        return mode.lower()
+
+    def _shutter_mode(self) -> str:
+        return _required(self.camera.get_shutter_mode(), "its shutter mode").lower()
+
+    def _readout_modes(self) -> str:
+        modes = self.camera.get_readout_modes()
+        if not modes:
+            raise RuntimeError("camera did not report its readout modes; see the daemon log")
+        return LIST_SEPARATOR.join(f"{mode['mode']}={mode['ampli_name']}" for mode in modes)
+
+    def _register_gain_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.int("emgain",
+                     getter=lambda: _required(self.camera.get_em_gain(), "its EM gain"),
+                     setter=self._set_em_gain,
+                     description="Calibrated EM gain. Refused above emgainlimit, above its "
+                                 "minimum while the CCD is warmer than emgainmaxccdtemp unless "
+                                 "emgaincoldguard is false, and during a warm-up.")
+        registry.int("emgainlimit",
+                     getter=lambda: self.camera.em_gain_limit,
+                     description="Highest calibrated EM gain emgain accepts, from the config.")
+        registry.bool("emgaincoldguard",
+                      getter=lambda: self.camera.em_gain_requires_cold,
+                      setter=lambda enabled: setattr(self.camera, "em_gain_requires_cold", enabled),
+                      description="Refuse EM gain above its minimum on a warm CCD. Turning it "
+                                  "off is logged; every connect restores the config's value.")
+        registry.float("emgainmaxccdtemp",
+                       getter=lambda: self.camera.em_gain_max_ccd_temp,
+                       units="C",
+                       description="Warmest CCD temperature at which emgain may go above its "
+                                   "minimum, from the config.")
+        registry.int("analoggain",
+                     getter=lambda: _required(self.camera.get_analog_gain(), "its analog gain"),
+                     setter=lambda gain: self._apply(self.camera.set_analog_gain, gain,
+                                                       action=f"accept analog gain {gain}"),
+                     description="Analog gain.")
+        registry.int("analogoffset",
+                     getter=lambda: _required(self.camera.get_analog_offset(),
+                                              "its analog offset"),
+                     setter=lambda offset: self._apply(self.camera.set_analog_offset, offset,
+                                                         action=f"accept analog offset {offset}"),
+                     description="Analog offset.")
+
+    def _register_stream_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("streamstatus",
+                        getter=self._stream_status,
+                        description="Frame stream: 'ok: <size>, <frames>, <creator>', "
+                                    "'missing', 'incompatible: <reason>' or "
+                                    "'unavailable: <reason>'.")
+        registry.trigger("streamflush",
+                         action=self._flush_stream,
+                         description="Reset the frame stream's semaphores; readers stay "
+                                     "attached.")
+        registry.trigger("streamrecreate",
+                         action=self._recreate_stream,
+                         description="Replace the frame stream with a fresh one matching the "
+                                     "camera; readers must re-attach.")
+
+    def _frame_shape(self) -> tuple[int, int]:
+        width, height = _required(self.camera.get_size(), "its image size")
+        return height, width
+
+    def _stream_status(self) -> str:
+        return self.frames.status(self._frame_shape() if self._connected() else None)
+
+    def _flush_stream(self) -> None:
+        with self._streaming_paused():
+            self.frames.flush()
+
+    def _recreate_stream(self) -> None:
+        _confirm(self._connected(), "give its image size: the daemon is not connected to it")
+        with self._streaming_paused():
+            self.frames.recreate(self._frame_shape(), self._stream_keywords())
+        self.logger.info("Recreated frame stream %s on request", self.frames.name)
+
+    def _refresh_stream(self) -> None:
+        """Bring the frame stream up to date with the camera, logging rather than raising.
+
+        The setting or connect that called this has taken effect, and streamstatus shows
+        what is wrong with the stream.
+        """
+        if not self.frames.available or not self._connected():
+            return
+        try:
+            self.frames.update(self._frame_shape(), self._stream_keywords())
+        except (StreamError, RuntimeError) as error:
+            self.logger.error("Frame stream %s not updated: %s", self.frames.name, error)
+
+    def _stream_keywords(self) -> list[Keyword]:
+        """Camera settings for the stream's readers; names follow FITS, at most 8 letters."""
+        camera = self.camera
+        return [
+            Keyword("SERIAL", _required(camera.get_serial_number(), "its serial number"),
+                    "camera serial number"),
+            Keyword("READMODE", self._readout_mode(), "readout mode"),
+            Keyword("EXPTIME", _required(camera.get_exposure_time(), "its exposure time"),
+                    "exposure time, ms"),
+            Keyword("WAITTIME", _required(camera.get_waiting_time(), "its waiting time"),
+                    "waiting time between frames, ms"),
+            Keyword("TRIGGER", self._trigger_mode(), "trigger mode"),
+            Keyword("BINNING", self._binning(), "on-chip binning x,y"),
+            Keyword("EMGAIN", _required(camera.get_em_gain(), "its EM gain"),
+                    "calibrated EM gain"),
+            Keyword("ANAGAIN", _required(camera.get_analog_gain(), "its analog gain"),
+                    "analog gain"),
+            Keyword("ANAOFFS", _required(camera.get_analog_offset(), "its analog offset"),
+                    "analog offset"),
+            Keyword("CCDTEMP", _required(camera.get_temperature(Temperature.CCD),
+                                         "its CCD temperature"),
+                    "CCD temperature when the settings last changed, C"),
+        ]
+
+    def _register_streaming_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.bool("isstreaming",
+                      getter=lambda: self.frames.streaming,
+                      setter=self._set_streaming,
+                      description="Frames flowing from framesource into the frame stream; write "
+                                  "true to start, false to stop.")
+        registry.string("framesource",
+                        getter=lambda: str(self.frames.source_name),
+                        setter=self._set_frame_source,
+                        validator=check_source,
+                        description="What fills the frame stream: sdk (frames read through "
+                                    "the SDK, for testing) or grabber (the C frame writer, not "
+                                    "available yet). Switching while streaming restarts it.")
+        registry.string("streamingerror",
+                        getter=lambda: self.frames.source.stats.error,
+                        description="Why streaming last stopped by itself; empty if it did not.")
+        registry.int("framecount",
+                     getter=lambda: self.frames.source.stats.written,
+                     description="Frames written to the stream since streaming last started.")
+        registry.int("skippedframes",
+                     getter=lambda: self.frames.source.stats.skipped,
+                     description="Frames the camera delivered but the source missed since "
+                                 "streaming last started.")
+        registry.bool("isacquiring",
+                      getter=lambda: _required(self.camera.is_acquiring(), "whether it acquires"),
+                      description="Camera acquisition in progress.")
+        registry.float("framerate",
+                       getter=lambda: _required(self.camera.get_framerate(), "its frame rate"),
+                       units="Hz",
+                       description="Frame rate the camera measures; 0 when not acquiring.")
+        registry.float("nominalframerate",
+                       getter=lambda: _required(self.camera.get_framerate_nominal(),
+                                                "its nominal frame rate"),
+                       units="Hz",
+                       description="Frame rate the current settings give with the internal "
+                                   "trigger.")
+
+    def _set_streaming(self, stream: bool) -> None:
+        if stream:
+            self._start_streaming()
+        else:
+            self.frames.stop()
+
+    def _start_streaming(self) -> None:
+        _confirm(self._connected(), "stream: the daemon is not connected to it")
+        self._refuse_while_warming("stream")
+        self.frames.start(self._frame_shape(), self._stream_keywords())
+
+    def _set_frame_source(self, name: str) -> None:
+        with self._streaming_paused():
+            self.frames.source_name = SourceName(name.lower())
+
+    @contextmanager
+    def _streaming_paused(self) -> Iterator[None]:
+        """Stop streaming for the body and restart it after, if it was running.
+
+        If the body raises, streaming stays stopped and the error reaches the client.
+        """
+        was_streaming = self.frames.streaming
+        self.frames.stop()
+        yield
+        if was_streaming:
+            self._start_streaming()
+
+    def _apply(self, setter: Callable[..., bool], *args: Any, action: str) -> None:
+        """Apply a camera setting with streaming paused, then update the stream."""
+        with self._streaming_paused():
+            _confirm(setter(*args), action)
+            self._refresh_stream()
+
+    def _set_em_gain(self, gain: int) -> None:
+        self._refuse_while_warming("change EM gain")
+        self._apply(self.camera.set_em_gain, gain, action=f"accept EM gain {gain}")
+
+    def _register_warmup_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.trigger("warmup",
+                         action=self._start_warmup,
+                         description="Stop streaming and have the camera warm the detector to its "
+                                     "safe shutdown temperature. Takes minutes: power off only "
+                                     "once warmupstatus says ready.")
+        registry.string("warmupstatus",
+                        getter=lambda: self.warmup.status,
+                        description="Warm-up: 'idle', 'warming: <temperatures>', 'ready to "
+                                    "power off: <temperatures>' or 'failed: <reason>'.")
+
+    def _start_warmup(self) -> None:
+        _confirm(self._connected(), "warm up: the daemon is not connected to it")
+        self.frames.stop()
+        self.warmup.start()
+
+    def _refuse_while_warming(self, action: str) -> None:
+        if self.warmup.warming:
+            raise RuntimeError(f"cannot {action} while the detector warms up for power-off")
+
+    def _set_connected(self, connect: bool) -> None:
+        if not connect:
+            _raise_if_failed("disconnect", self._close())
+            return
+        if not self._connected():
+            self._connect()
+        _confirm(self._connected(), "connect")
+
+    def _connect(self) -> None:
+        # Opening the camera sets its target to -60 C, so it cools again
+        self.warmup.reset()
+        # A guard switched off by keyword lasts only until the next connect
+        self.camera.em_gain_requires_cold = self._configured_cold_guard
+        # The driver logs the camera it connected to
+        self.camera.connect()
+        self._refresh_stream()
+
+    def _safe(self) -> None:
+        # Refuse rather than report success: a camera the daemon cannot reach may be unsafe
+        _confirm(self._connected(), "respond: the daemon is not connected to it")
+        _raise_if_failed("safe", self._make_safe())
+
+    def _make_safe(self) -> list[str]:
+        """Stop streaming, bring EM gain to its minimum, close the shutter, stop acquiring.
+
+        Every step runs even when an earlier one fails; returns the failed steps.
+        """
+        if not self._connected():
+            return []
+        steps: tuple[tuple[str, Callable[[], bool]], ...] = (
+            ("stop streaming", self._stop_streaming_quietly),
+            ("bring EM gain to its minimum", self._em_gain_to_minimum),
+            ("close the shutter", lambda: self.camera.set_shutter_mode(ShutterMode.CLOSE)),
+            ("stop the acquisition", self._stop_acquisition),
+        )
+        failures = [f"could not {action}" for action, step in steps if not step()]
+        for failure in failures:
+            self.logger.error("Safe state: %s", failure)
+        return failures
+
+    def _stop_streaming_quietly(self) -> bool:
+        try:
+            self.frames.stop()
+        except RuntimeError as error:
+            self.logger.error("Could not stop streaming: %s", error)
+            return False
+        return True
+
+    def _em_gain_to_minimum(self) -> bool:
+        camera = self.camera
+        # The SDK refuses calibrated gain outside its temperature range, so there is
+        # nothing to set; the bring-up harness does the same
+        if not camera.is_em_gain_available():
+            return True
+        gain_range = camera.get_em_gain_range()
+        if gain_range is None:
+            return False
+        minimum = gain_range[0]
+        return camera.get_em_gain() == minimum or camera.set_em_gain(minimum)
+
+    def _stop_acquisition(self) -> bool:
+        # An unknown state (None) counts as acquiring
+        return self.camera.is_acquiring() is False or self.camera.abort()
+
+    def _close(self) -> list[str]:
+        """Make the camera safe, then close it; returns the failed steps."""
+        if not self._connected():
+            return []
+        failures = self._make_safe()
+        self.warmup.stop("disconnected")
+        self.camera.disconnect()
+        if self._connected():
+            failures.append("could not close the camera")
+            self.logger.error("Could not close the camera")
+        return failures
+
+    def _shutdown(self) -> None:
+        """Stop the daemon; on_stop makes the camera safe and closes it."""
+        self.logger.info("Shutting down on keyword request")
+        self.request_stop()
+
+
+def main() -> None:
+    """Run the daemon from a config file."""
+    parser = argparse.ArgumentParser(description="SIGHT Nuvu HNü 128 camera daemon")
+    parser.add_argument("-c", "--config", required=True,
+                        help="path to the daemon config (YAML or JSON)")
+    args = parser.parse_args()
+    NuvuDaemon.from_config_file(args.config).serve()
+
+
+if __name__ == "__main__":
+    main()

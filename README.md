@@ -33,11 +33,13 @@ the Galil. Each one can be opened two ways: by its libby daemon through the
 Python driver, or by CACAO's real-time process through C. A device accepts one
 process at a time, so the two take turns. The daemon releases the device before
 the loop closes and takes it back after the loop opens. While CACAO holds a
-device, its daemon leaves the hardware alone. Those daemons are not written yet.
+device, its daemon leaves the hardware alone. The Nuvu daemon is written; the BMC
+and FSM daemons are not yet.
 
 | Daemon | Driver | Hardware | Instances |
 | --- | --- | --- | --- |
 | `sgpower/wti_pdu` | `pdu.wti_nps` | WTI NPS network power switch, over SSH | `sgpower_nps1` (rack) |
+| `sgwfs/nuvu` | `nuvu` | Nuvu HNü 128 EMCCD on the EDT VisionLink F1; frames to the ImageStreamIO stream `nuvu_frame` | `sgwfs_nuvu` (LGS WFS) |
 
 On a host, each daemon runs as a systemd service, managed with the `sight`
 command (`sight deploy`, `status`, `logs`, `doctor`, ...) from

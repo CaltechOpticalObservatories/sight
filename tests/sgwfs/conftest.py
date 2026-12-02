@@ -1,0 +1,120 @@
+"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to the bring-up harness's fake SDK.
+
+Streams go to a temporary MILK_SHM_DIR. The stream tests use libImageStreamIO at
+IMAGESTREAMIO_LIBRARY or the MILK install path, and skip where it is not installed (CI).
+"""
+# pylint: disable=redefined-outer-name
+import ctypes
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+from collections.abc import Callable, Iterator
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+from fake_sdk import FakeSdk
+from keyword_client import Started, keywords
+from libby.keyword_registry import KeywordRegistry
+from nuvu import nuvu_camera  # pylint: disable=no-name-in-module
+
+# isort: split
+from image_stream import DEFAULT_LIBRARY, load_library
+
+DAEMON_DIR = pathlib.Path(__file__).resolve().parents[2] / "daemons" / "sgwfs"
+LIBRARY_ENV = "IMAGESTREAMIO_LIBRARY"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def milk_shm_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
+    """Keep every stream of the session in a temporary directory.
+
+    libImageStreamIO reads MILK_SHM_DIR once per process, so it is set before any test runs.
+    """
+    directory = tmp_path_factory.mktemp("milk_shm")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MILK_SHM_DIR", str(directory))
+        yield directory
+
+
+@pytest.fixture(scope="session")
+def milk_library_path() -> str:
+    """Path of the libImageStreamIO the tests use."""
+    return os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY)
+
+
+@pytest.fixture(scope="session")
+def milk_library(milk_library_path: str) -> ctypes.CDLL:
+    """libImageStreamIO; tests that need it skip where it is not installed."""
+    try:
+        library = load_library(milk_library_path)
+    except OSError as error:
+        pytest.skip(f"libImageStreamIO not available: {error}")
+    return library
+
+
+def load_daemon_script(name: str) -> ModuleType:
+    """Import an extensionless daemon script from daemons/sgwfs."""
+    # The script shares its name with the driver package it imports, so load it under another
+    module_name = f"{name}_daemon"
+    loader = importlib.machinery.SourceFileLoader(module_name, str(DAEMON_DIR / name))
+    spec = importlib.util.spec_from_loader(module_name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def fake_sdk(monkeypatch: pytest.MonkeyPatch) -> FakeSdk:
+    """A powered, warm camera behind a fake libnuvu that every driver instance loads."""
+    fake = FakeSdk()
+    monkeypatch.setattr(nuvu_camera, "load_library", lambda _path: fake)
+    return fake
+
+
+@pytest.fixture
+def nuvu_config(milk_library_path: str, request: pytest.FixtureRequest) -> dict[str, Any]:
+    """A daemon config like config/sgwfs/sgwfs_nuvu.yaml, with a stream of the test's own."""
+    return {
+        "peer_id": "nuvu",
+        "group_id": "sgwfs",
+        "hardware": {
+            "camera": {"serial_number": "SN06283454", "unit": 0, "channel": 0},
+            "em_gain": {"limit": 1000, "requires_cold": True, "max_ccd_temp": -30.0},
+        },
+        "frames": {"library": milk_library_path,
+                   "stream": f"t{abs(hash(request.node.name)) % 10**9}"},
+    }
+
+
+@pytest.fixture(scope="session")
+def nuvu_daemon() -> ModuleType:
+    """The Nuvu daemon script as a module, for tests that patch its constants."""
+    return load_daemon_script("nuvu")
+
+
+@pytest.fixture
+def make_daemon(nuvu_daemon: ModuleType,
+                fake_sdk: FakeSdk  # pylint: disable=unused-argument
+                ) -> Callable[[dict[str, Any]], Any]:
+    """Build a NuvuDaemon from a config, with a keyword registry in place of the broker.
+
+    Depends on fake_sdk so every driver the daemon builds loads the fake.
+    """
+    def build(config: dict[str, Any]) -> Any:
+        daemon = nuvu_daemon.NuvuDaemon.from_config(config)
+        daemon.libby = SimpleNamespace(keyword_registry=KeywordRegistry())
+        return daemon
+
+    return build
+
+
+@pytest.fixture
+def started(make_daemon: Callable[[dict[str, Any]], Any],
+            nuvu_config: dict[str, Any]) -> Started:
+    """A started daemon and its keywords by name."""
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    return daemon, keywords(daemon)

@@ -48,6 +48,8 @@ class FakeSdk:
             "temps": [-60.0 if cold else 22.0, 31.0, 33.0, 41.0, 24.0],
             "target": -60.0 if cold else 20.0, "safe": -60.0, "warms_to": 20.0,
             "exposure": 0.0, "timeout": 1001, "frames_left": 0, "spot_adu": 0,
+            "readout_mode": 1, "waiting": 0.0, "trigger": (0, 1), "binning": (1, 1),
+            "analog_gain": 1, "analog_offset": 0,
         }
         self._rng = np.random.default_rng(0)
         self._frame = np.zeros(FRAME_SHAPE, dtype=np.uint16)
@@ -113,25 +115,32 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamSetReadoutMode(self, cam, mode):
-        return NC_GENERIC_ERROR if self.state["acquiring"] else NC_SUCCESS
+        if self.state["acquiring"]:
+            return NC_GENERIC_ERROR
+        self.state["readout_mode"] = mode
+        return NC_SUCCESS
 
     def _ncCamSetTimeout(self, cam, timeout):
         self.state["timeout"] = timeout
         return NC_SUCCESS
 
     def _ncCamGetCurrentReadoutMode(self, cam, mode, ampli, ampli_str, vert, horiz):
-        _set(mode, 1)
-        self._fill_mode(1, ampli, ampli_str, vert, horiz)
+        _set(mode, self.state["readout_mode"])
+        self._fill_mode(self.state["readout_mode"], ampli, ampli_str, vert, horiz)
         return NC_SUCCESS
 
     def _ncCamGetSize(self, cam, width, height):
-        _set(width, 128)
-        _set(height, 128)
+        _set(width, FRAME_SHAPE[1] // self.state["binning"][0])
+        _set(height, FRAME_SHAPE[0] // self.state["binning"][1])
         return NC_SUCCESS
 
     def _ncCamGetBinningMode(self, cam, bin_x, bin_y):
-        _set(bin_x, 1)
-        _set(bin_y, 1)
+        _set(bin_x, self.state["binning"][0])
+        _set(bin_y, self.state["binning"][1])
+        return NC_SUCCESS
+
+    def _ncCamSetBinningMode(self, cam, bin_x, bin_y):
+        self.state["binning"] = (bin_x, bin_y)
         return NC_SUCCESS
 
     def _ncCamGetReadoutTime(self, cam, ref):
@@ -151,7 +160,11 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamGetWaitingTime(self, cam, request, ref):
-        _set(ref, 0.0)
+        _set(ref, self.state["waiting"])
+        return NC_SUCCESS
+
+    def _ncCamSetWaitingTime(self, cam, value):
+        self.state["waiting"] = value
         return NC_SUCCESS
 
     def _ncCamGetTimeout(self, cam, ref):
@@ -163,8 +176,12 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamGetTriggerMode(self, cam, request, mode, nbr):
-        _set(mode, 0)
-        _set(nbr, 1)
+        _set(mode, self.state["trigger"][0])
+        _set(nbr, self.state["trigger"][1])
+        return NC_SUCCESS
+
+    def _ncCamSetTriggerMode(self, cam, mode, nbr):
+        self.state["trigger"] = (mode, nbr)
         return NC_SUCCESS
 
     def _ncCamGetShutterMode(self, cam, request, ref):
@@ -235,7 +252,11 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamGetAnalogGain(self, cam, request, ref):
-        _set(ref, 1)
+        _set(ref, self.state["analog_gain"])
+        return NC_SUCCESS
+
+    def _ncCamSetAnalogGain(self, cam, gain):
+        self.state["analog_gain"] = gain
         return NC_SUCCESS
 
     def _ncCamGetAnalogGainRange(self, cam, low, high):
@@ -244,7 +265,11 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamGetAnalogOffset(self, cam, request, ref):
-        _set(ref, 0)
+        _set(ref, self.state["analog_offset"])
+        return NC_SUCCESS
+
+    def _ncCamSetAnalogOffset(self, cam, offset):
+        self.state["analog_offset"] = offset
         return NC_SUCCESS
 
     def _ncCamGetAnalogOffsetRange(self, cam, low, high):
@@ -259,6 +284,10 @@ class FakeSdk:
 
     def _ncCamGetTargetDetectorTemp(self, cam, request, ref):
         _set(ref, self.state["target"])
+        return NC_SUCCESS
+
+    def _ncCamSetTargetDetectorTemp(self, cam, value):
+        self.state["target"] = value
         return NC_SUCCESS
 
     def _ncCamGetTargetDetectorTempRange(self, cam, low, high):
