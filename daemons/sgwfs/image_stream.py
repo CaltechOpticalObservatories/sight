@@ -4,8 +4,16 @@ Only what a frame writer needs is bound: create or open a stream, write frames a
 flush its semaphores and destroy it. The library is C only; pyMilk's bindings are C++
 (pybind11), and a second C++ runtime in the process breaks libnuvu.
 
-The struct layouts match the headers of the MILK install on hesperus
-(/usr/local/milk-1.03.00); tests pin every size and offset the writer relies on.
+Based on the new_cacao MILK tree on hesperus (~hespy/new_cacao/milk, commit fa4dcaf3,
+ImageStreamIO struct version 2.00), which /usr/local/milk is built from; tests pin every size
+and offset the writer relies on, and streams of another struct version are refused.
+
+A stream can live in GPU memory (location >= 0): its metadata, keywords and semaphores stay in
+the shared-memory file, and its frame buffer is a CUDA allocation that readers map through a
+CUDA IPC handle. That needs a libImageStreamIO built with USE_CUDA=ON, and the buffer lives only
+as long as the creating process. Frames of a GPU stream must be copied in with CUDA, which needs
+libcudart and so the system C++ runtime: this module refuses that in its own process and leaves
+GPU frames to a writer without libnuvu (the C frame writer).
 """
 # ctypes structs and unions are data layouts with no methods of their own
 # pylint: disable=too-few-public-methods
@@ -30,6 +38,10 @@ ERROR_NAMES: Final = {
     50: "mmap failed", 60: "semaphore initialization failed", 100: "version mismatch",
 }
 UINT16: Final = 3  # _DATATYPE_UINT16
+# ImageStreamIO_createIm's defaults: IMAGE_NB_SEMAPHORE semaphores, MATH_DATA image type
+SEMAPHORE_COUNT: Final = 10
+MATH_DATA: Final = 0x0002
+CPU: Final = -1
 KEYWORD_NAME_LENGTH: Final = 16
 KEYWORD_COMMENT_LENGTH: Final = 80
 IMAGE_NAME_LENGTH: Final = 80
@@ -136,9 +148,10 @@ class Image(ctypes.Structure):
 
 _IMAGE_P = ctypes.POINTER(Image)
 _PROTOTYPES: Final = {
-    "ImageStreamIO_createIm": ([_IMAGE_P, ctypes.c_char_p, ctypes.c_long,
-                                ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint8, ctypes.c_int,
-                                ctypes.c_int, ctypes.c_int], ctypes.c_int),
+    "ImageStreamIO_createIm_gpu": ([_IMAGE_P, ctypes.c_char_p, ctypes.c_long,
+                                    ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint8,
+                                    ctypes.c_int8, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_uint64, ctypes.c_uint32], ctypes.c_int),
     "ImageStreamIO_openIm": ([_IMAGE_P, ctypes.c_char_p], ctypes.c_int),
     "ImageStreamIO_closeIm": ([_IMAGE_P], ctypes.c_int),
     "ImageStreamIO_destroyIm": ([_IMAGE_P], ctypes.c_int),
@@ -197,20 +210,30 @@ class ImageStream:
         self._image = image
 
     @classmethod
-    def create(cls, library: ctypes.CDLL, name: str, shape: tuple[int, int],
-               keyword_count: int) -> ImageStream:
-        """Create (or replace) stream name for frames of shape (height, width).
+    def create(cls, library: ctypes.CDLL, name: str,  # pylint: disable=too-many-arguments
+               shape: tuple[int, int], keyword_count: int, *,
+               location: int = CPU) -> ImageStream:
+        """Create stream name for frames of shape (height, width).
 
-        :raises StreamError: if the library refuses
+        A CPU stream replaces any stream of that name; a GPU stream needs the name to be free.
+        :param location: CPU, or the index of the GPU that holds the frame buffer
+        :raises StreamError: if the library refuses, or cannot place the buffer on a GPU
         """
         height, width = shape
         image = Image()
         size = (ctypes.c_uint32 * NAXIS)(width, height)
-        _check(library.ImageStreamIO_createIm(ctypes.byref(image), name.encode(), NAXIS, size,
-                                              UINT16, SHARED, keyword_count,
-                                              NO_CIRCULAR_BUFFER),
+        _check(library.ImageStreamIO_createIm_gpu(ctypes.byref(image), name.encode(), NAXIS,
+                                                  size, UINT16, location, SHARED,
+                                                  SEMAPHORE_COUNT, keyword_count, MATH_DATA,
+                                                  NO_CIRCULAR_BUFFER),
                f"create stream {name}")
-        return cls._checked(library, image)
+        stream = cls._checked(library, image)
+        # Without USE_CUDA the library reports success but allocates no GPU buffer
+        if location != CPU and not image.array:
+            stream.destroy()
+            raise StreamError(f"could not create stream {name} on GPU {location}: "
+                              "libImageStreamIO was built without CUDA (USE_CUDA=OFF)")
+        return stream
 
     @classmethod
     def open(cls, library: ctypes.CDLL, name: str) -> ImageStream:
@@ -257,6 +280,11 @@ class ImageStream:
         return int(self._metadata.naxis)
 
     @property
+    def location(self) -> int:
+        """CPU, or the index of the GPU holding the frame buffer."""
+        return int(self._metadata.location)
+
+    @property
     def keyword_count(self) -> int:
         """Number of keyword slots."""
         return int(self._metadata.NBkw)
@@ -281,8 +309,10 @@ class ImageStream:
     def write(self, frame: np.ndarray) -> None:
         """Copy frame into the stream and wake its readers.
 
-        :raises StreamError: if frame is not a uint16 array of the stream's shape
+        :raises StreamError: if frame is not a uint16 array of the stream's shape, or the
+            stream is on a GPU
         """
+        self._require_cpu("write frames into")
         if frame.dtype != np.uint16 or frame.shape != self.shape:
             raise StreamError(f"frame is {frame.dtype} {frame.shape}; stream "
                               f"{self.name} takes uint16 {self.shape}")
@@ -292,7 +322,11 @@ class ImageStream:
         self._library.ImageStreamIO_UpdateIm(ctypes.byref(self._image))
 
     def read(self) -> np.ndarray:
-        """Return a copy of the frame currently in the stream."""
+        """Return a copy of the frame currently in the stream.
+
+        :raises StreamError: if the stream is on a GPU
+        """
+        self._require_cpu("read frames from")
         height, width = self.shape
         pointer = ctypes.cast(self._image.array, ctypes.POINTER(ctypes.c_uint16))
         return np.ctypeslib.as_array(pointer, shape=(height, width)).copy()
@@ -305,6 +339,12 @@ class ImageStream:
             if keyword is not None:
                 found.append(keyword)
         return found
+
+    def _require_cpu(self, action: str) -> None:
+        if self.location != CPU:
+            raise StreamError(f"cannot {action} stream {self.name} on GPU {self.location} "
+                              "from this process: that takes CUDA and the system C++ runtime, "
+                              "which break libnuvu")
 
     def write_keywords(self, keywords: list[Keyword]) -> None:
         """Write keywords into the first slots of the keyword table, in order.

@@ -14,6 +14,7 @@ import image_stream
 import numpy as np
 import pytest
 from image_stream import (
+    CPU,
     DEFAULT_LIBRARY,
     STRUCT_VERSION,
     Image,
@@ -71,6 +72,7 @@ def test_create(library: ctypes.CDLL, stream: ImageStream) -> None:
     assert (stream.shape, stream.naxis, stream.keyword_count) == (SHAPE, 2, 4)
     assert stream.frame_count == 0
     assert stream.writer_pid == os.getpid()
+    assert stream.location == CPU
 
 
 def test_write_reaches_a_reader(library: ctypes.CDLL, stream: ImageStream) -> None:
@@ -140,3 +142,27 @@ def test_binding_refuses_other_library_version(library: ctypes.CDLL, stream: Ima
     monkeypatch.setattr(image_stream, "STRUCT_VERSION", "9.99")
     with pytest.raises(StreamError, match="this binding mirrors 9.99"):
         ImageStream.open(library, stream.name)
+
+
+def test_gpu_stream_without_cuda_refused(library: ctypes.CDLL) -> None:
+    """A GPU stream from a library built without CUDA is refused and leaves nothing behind."""
+    library_path = pathlib.Path(os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY))
+    if b"cudaMalloc" in library_path.read_bytes():
+        pytest.skip("this libImageStreamIO has CUDA")
+    path = pathlib.Path(stream_filename(library, "tgpunocuda"))
+    with pytest.raises(StreamError, match="built without CUDA"):
+        ImageStream.create(library, "tgpunocuda", SHAPE, keyword_count=1, location=0)
+    assert not path.exists()
+
+
+def test_gpu_frames_refused_in_this_process(stream: ImageStream) -> None:
+    """Frames of a GPU stream are never copied here, as CUDA would break libnuvu."""
+    stream._metadata.location = 0  # pylint: disable=protected-access
+    try:
+        with pytest.raises(StreamError, match="on GPU 0"):
+            stream.write(np.zeros(SHAPE, dtype=np.uint16))
+        with pytest.raises(StreamError, match="on GPU 0"):
+            stream.read()
+        stream.write_keywords([Keyword("EMGAIN", 1)])
+    finally:
+        stream._metadata.location = CPU  # pylint: disable=protected-access
