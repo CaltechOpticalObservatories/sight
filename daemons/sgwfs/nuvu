@@ -19,10 +19,12 @@ Usage:
     daemons/sgwfs/nuvu -c config/sgwfs/sgwfs_nuvu.yaml
 """
 import argparse
+import logging
+import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 from typing import Any, Final
 
 # libnuvu must load before numpy, whose libstdc++ breaks it, so nuvu is imported first.
@@ -36,10 +38,8 @@ from nuvu import (  # pylint: disable=import-self,no-name-in-module
 )
 
 # isort: split
-from frame_source import FrameSource, GrabberSource, SdkSource, SourceName
-from frame_stream import FrameStream
-from image_stream import DEFAULT_LIBRARY, Keyword, StreamError
-from warmup import Warmup
+from image_stream import Keyword, StreamError
+from nuvu_frames import Frames, SourceName, check_source
 
 from sight.driverdaemon import SightDriverDaemon
 
@@ -50,11 +50,18 @@ CONNECT_TIMEOUT_S: Final = 60.0
 MIN_TARGET_TEMP_C: Final = -60.0
 PAIR_SEPARATOR: Final = ","
 LIST_SEPARATOR: Final = ";"
-DEFAULT_STREAM: Final = "nuvu_frame"
-FRAMES_DEFAULTS: Final = {"library": DEFAULT_LIBRARY, "stream": DEFAULT_STREAM,
-                           "source": SourceName.SDK}
-# Reserved for the C frame writer's command; accepted, not used yet
-FRAMES_RESERVED: Final = ("grabber",)
+WARMUP_POLL_S: Final = 2.0
+# Warming from -85 C (liquid cooling) to -60 C takes minutes; half an hour means the SDK is not
+# warming the detector
+WARMUP_TIMEOUT_S: Final = 1800.0
+SECONDS_PER_MINUTE: Final = 60
+
+
+def _started[Part](part: Part | None, what: str) -> Part:
+    """Return a part on_start builds from the config, or raise if it has not run."""
+    if part is None:
+        raise RuntimeError(f"the {what} is not configured; the daemon has not started")
+    return part
 
 
 def _required[Value](value: Value | None, what: str) -> Value:
@@ -86,27 +93,6 @@ def _number(value: Any, where: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise TypeError(f"{where} must be a number, got {value!r}")
     return float(value)
-
-
-def _frames_settings(frames: Any) -> dict[str, str]:
-    """Return the frames section with defaults filled in, refusing unknown keys."""
-    if not isinstance(frames, Mapping):
-        raise TypeError("frames must be a mapping of library, stream and source")
-    if unknown := sorted(set(frames) - set(FRAMES_DEFAULTS) - set(FRAMES_RESERVED)):
-        raise ValueError(f"unknown key frames.{unknown[0]}")
-    settings = {**FRAMES_DEFAULTS, **frames}
-    for key, value in settings.items():
-        if not isinstance(value, str) or not value:
-            raise TypeError(f"frames.{key} must be a non-empty string, got {value!r}")
-    if settings["source"] not in set(SourceName):
-        raise ValueError(f"frames.source must be one of {', '.join(SourceName)}, "
-                         f"got {settings['source']!r}")
-    return settings
-
-
-def _check_source(name: str) -> str | None:
-    """Return why name is not a frame source, or None."""
-    return None if name.lower() in set(SourceName) else f"expected one of {', '.join(SourceName)}"
 
 
 def _parse_pair(text: str) -> tuple[int, int]:
@@ -144,13 +130,99 @@ def _check_not_negative(value: float) -> str | None:
     return None if value >= 0 else f"must not be negative, got {value}"
 
 
-@dataclass(frozen=True)
-class Safety:
-    """Safety settings from the config."""
+class WarmupState(StrEnum):
+    """Where the warm-up is."""
 
-    min_target_temp: float = MIN_TARGET_TEMP_C
-    # Every connect restores it, so switching it off by keyword lasts until then
-    em_gain_cold_guard: bool = True
+    IDLE = "idle"
+    WARMING = "warming"
+    READY = "ready to power off"
+    FAILED = "failed"
+
+
+class Warmup:
+    """Starts the SDK's warm-up and watches the CCD until it is safe to power off.
+
+    Below -60 C the detector must not warm up on its own, so the camera is powered off only
+    once the CCD is at or above its safe shutdown temperature. Warming takes minutes, longer
+    than a keyword reply may take, hence the thread.
+    """
+
+    def __init__(self, camera: NuvuCamera, logger: logging.Logger) -> None:
+        self._camera = camera
+        self._logger = logger
+        # One attribute, so the handler thread never sees a state with another's detail
+        self._report = (WarmupState.IDLE, "")
+        self._thread: threading.Thread | None = None
+        self._stopping = threading.Event()
+
+    @property
+    def status(self) -> str:
+        """The state, with the CCD and safe temperatures or a reason when there are any."""
+        state, detail = self._report
+        return f"{state}: {detail}" if detail else str(state)
+
+    @property
+    def warming(self) -> bool:
+        """True while the warm-up is being watched."""
+        return self._report[0] is WarmupState.WARMING
+
+    def start(self) -> None:
+        """Ask the SDK to warm the detector and start watching the CCD."""
+        if self.warming:
+            return
+        self.reset()
+        _confirm(self._camera.prepare_shutdown(blocking=False), "start warming up")
+        self._logger.info("Warming the detector for power-off")
+        self._report = (WarmupState.WARMING, "started")
+        self._thread = threading.Thread(target=self._watch, name="nuvu-warmup", daemon=True)
+        self._thread.start()
+
+    def stop(self, why: str) -> None:
+        """Stop watching; a warm-up not yet done is reported as failed, with why."""
+        self._join()
+        if self.warming:
+            self._report = (WarmupState.FAILED, f"stopped watching before the CCD was safe ({why})")
+            self._logger.warning("Warm-up %s", self.status)
+
+    def reset(self) -> None:
+        """Stop watching and forget the outcome, e.g. once the camera may cool again."""
+        self._join()
+        self._report = (WarmupState.IDLE, "")
+
+    def _join(self) -> None:
+        if self._thread is None:
+            return
+        self._stopping.set()
+        self._thread.join()
+        self._thread = None
+        self._stopping.clear()
+
+    def _watch(self) -> None:
+        deadline = time.monotonic() + WARMUP_TIMEOUT_S
+        while not self._safe_now():
+            if time.monotonic() > deadline:
+                minutes = WARMUP_TIMEOUT_S / SECONDS_PER_MINUTE
+                reason = f"CCD still too cold after {minutes:.0f} min ({self._report[1]})"
+                self._report = (WarmupState.FAILED, reason)
+                self._logger.error("Warm-up %s", self.status)
+                return
+            if self._stopping.wait(WARMUP_POLL_S):
+                return
+        self._logger.info("Warm-up %s", self.status)
+
+    def _safe_now(self) -> bool:
+        ccd = self._camera.get_temperature(Temperature.CCD)
+        safe = self._camera.get_safe_shutdown_temperature()
+        # An unknown temperature is never taken as safe
+        if ccd is None or safe is None:
+            self._report = (WarmupState.WARMING, "CCD or safe shutdown temperature unavailable")
+            return False
+        temperatures = f"CCD {ccd:.1f} C, safe from {safe:.1f} C"
+        if ccd >= safe:
+            self._report = (WarmupState.READY, temperatures)
+            return True
+        self._report = (WarmupState.WARMING, temperatures)
+        return False
 
 
 class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
@@ -160,32 +232,26 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         super().__init__()
         # Built in on_start, once libby has loaded the config
         self._camera: NuvuCamera | None = None
-        self._safety = Safety()
-        self._frames: FrameStream | None = None
+        self._frames: Frames | None = None
         self._warmup: Warmup | None = None
-        self._sources: dict[SourceName, FrameSource] = {}
-        self._source_name = SourceName.SDK
+        self._min_target_temp = MIN_TARGET_TEMP_C
+        # The cold guard the config asks for; every connect restores it
+        self._configured_cold_guard = True
 
     @property
     def camera(self) -> NuvuCamera:
-        """The camera driver, built from the hardware section of the config in on_start."""
-        if self._camera is None:
-            raise RuntimeError("the camera is not configured; the daemon has not started")
-        return self._camera
+        """The camera driver, built from the hardware section of the config."""
+        return _started(self._camera, "camera")
 
     @property
-    def frames(self) -> FrameStream:
-        """The frame stream, set up from the frames section of the config in on_start."""
-        if self._frames is None:
-            raise RuntimeError("the frame stream is not configured; the daemon has not started")
-        return self._frames
+    def frames(self) -> Frames:
+        """The frame stream and its sources, built from the frames section of the config."""
+        return _started(self._frames, "frame stream")
 
     @property
     def warmup(self) -> Warmup:
-        """The warm-up worker, set up in on_start."""
-        if self._warmup is None:
-            raise RuntimeError("the warm-up is not configured; the daemon has not started")
-        return self._warmup
+        """The warm-up worker."""
+        return _started(self._warmup, "warm-up")
 
     def on_start(self) -> None:
         """Build the driver from config, register keywords, then try to connect.
@@ -202,17 +268,12 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                                                 source=f"{self.peer_id} hardware")
         # SightDriverDaemon expects the driver in controller, set once config is loaded
         self.controller = self._camera  # pylint: disable=attribute-defined-outside-init
-        self._warmup = Warmup(
-            prepare_shutdown=lambda: self.camera.prepare_shutdown(blocking=False),
-            ccd_temperature=lambda: self.camera.get_temperature(Temperature.CCD),
-            safe_temperature=self.camera.get_safe_shutdown_temperature,
-            logger=self.logger)
-        self._safety = Safety(
-            min_target_temp=_number(self.get_config("limits.min_target_temp",
-                                                    MIN_TARGET_TEMP_C),
-                                    "limits.min_target_temp"),
-            em_gain_cold_guard=self._camera.em_gain_requires_cold)
-        self._open_frames(_frames_settings(self.get_config("frames") or {}))
+        self._configured_cold_guard = self._camera.em_gain_requires_cold
+        self._min_target_temp = _number(
+            self.get_config("limits.min_target_temp", MIN_TARGET_TEMP_C),
+            "limits.min_target_temp")
+        self._frames = Frames(self.get_config("frames") or {}, self._camera, self.logger)
+        self._warmup = Warmup(self._camera, self.logger)
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_temperature_keywords()
@@ -234,14 +295,6 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._close()
         if self._frames is not None:
             self._frames.close()
-
-    def _open_frames(self, settings: dict[str, str]) -> None:
-        self._frames = FrameStream(settings["library"], settings["stream"])
-        if not self._frames.available:
-            self.logger.error("Frame stream unavailable: %s", self._frames.unavailable)
-        self._sources = {SourceName.SDK: SdkSource(self.camera, self._frames, self.logger),
-                         SourceName.GRABBER: GrabberSource()}
-        self._source_name = SourceName(settings["source"])
 
     def _register_daemon_keywords(self) -> None:
         registry = self.keyword_registry
@@ -298,7 +351,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                        description="Detector target temperature; the camera ramps to it. "
                                    "Refused below mintargettemp and during a warm-up.")
         registry.float("mintargettemp",
-                       getter=lambda: self._safety.min_target_temp,
+                       getter=lambda: self._min_target_temp,
                        units="C",
                        description="Coldest target temperature targettemp accepts.")
         registry.float("safeshutdowntemp",
@@ -319,8 +372,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self.warmup.reset()
 
     def _check_target_temp(self, temp: float) -> str | None:
-        if temp < self._safety.min_target_temp:
-            return f"target {temp} C is below mintargettemp {self._safety.min_target_temp} C"
+        if temp < self._min_target_temp:
+            return f"target {temp} C is below mintargettemp {self._min_target_temp} C"
         return None
 
     def _register_readout_keywords(self) -> None:
@@ -460,20 +513,11 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     def _recreate_stream(self) -> None:
         _confirm(self._connected(), "give its image size: the daemon is not connected to it")
         with self._streaming_paused():
-            self.frames.recreate(self._frame_shape())
-            self.frames.write_metadata(self._stream_keywords())
+            self.frames.recreate(self._frame_shape(), self._stream_keywords())
         self.logger.info("Recreated frame stream %s on request", self.frames.name)
 
-    def _update_stream(self) -> None:
-        """Make the frame stream match the camera and carry its current settings."""
-        frames = self.frames
-        created_because = frames.ensure(self._frame_shape())
-        frames.write_metadata(self._stream_keywords())
-        if created_because is not None:
-            self.logger.info("Created frame stream %s (was %s)", frames.name, created_because)
-
     def _refresh_stream(self) -> None:
-        """Update the frame stream, logging rather than raising a failure.
+        """Bring the frame stream up to date with the camera, logging rather than raising.
 
         The setting or connect that called this has taken effect, and streamstatus shows
         what is wrong with the stream.
@@ -481,7 +525,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         if not self.frames.available or not self._connected():
             return
         try:
-            self._update_stream()
+            self.frames.update(self._frame_shape(), self._stream_keywords())
         except (StreamError, RuntimeError) as error:
             self.logger.error("Frame stream %s not updated: %s", self.frames.name, error)
 
@@ -512,25 +556,25 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     def _register_streaming_keywords(self) -> None:
         registry = self.keyword_registry
         registry.bool("isstreaming",
-                      getter=self._streaming,
+                      getter=lambda: self.frames.streaming,
                       setter=self._set_streaming,
                       description="Frames flowing from framesource into the frame stream; write "
                                   "true to start, false to stop.")
         registry.string("framesource",
-                        getter=lambda: str(self._source_name),
+                        getter=lambda: str(self.frames.source_name),
                         setter=self._set_frame_source,
-                        validator=_check_source,
+                        validator=check_source,
                         description="What fills the frame stream: sdk (frames read through "
                                     "the SDK, for testing) or grabber (the C frame writer, not "
                                     "available yet). Switching while streaming restarts it.")
         registry.string("streamingerror",
-                        getter=lambda: self._source().stats.error,
+                        getter=lambda: self.frames.source.stats.error,
                         description="Why streaming last stopped by itself; empty if it did not.")
         registry.int("framecount",
-                     getter=lambda: self._source().stats.written,
+                     getter=lambda: self.frames.source.stats.written,
                      description="Frames written to the stream since streaming last started.")
         registry.int("skippedframes",
-                     getter=lambda: self._source().stats.skipped,
+                     getter=lambda: self.frames.source.stats.skipped,
                      description="Frames the camera delivered but the source missed since "
                                  "streaming last started.")
         registry.bool("isacquiring",
@@ -547,38 +591,20 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                        description="Frame rate the current settings give with the internal "
                                    "trigger.")
 
-    def _source(self) -> FrameSource:
-        return self._sources[self._source_name]
-
-    def _streaming(self) -> bool:
-        return any(source.running for source in self._sources.values())
-
     def _set_streaming(self, stream: bool) -> None:
         if stream:
             self._start_streaming()
         else:
-            self._stop_streaming()
+            self.frames.stop()
 
     def _start_streaming(self) -> None:
         _confirm(self._connected(), "stream: the daemon is not connected to it")
         self._refuse_while_warming("stream")
-        source = self._source()
-        # The C writer will create its own stream on the GPU
-        if self._source_name is SourceName.SDK:
-            self._update_stream()
-        source.start()
-        self.logger.info("Streaming from %s", self._source_name)
-
-    def _stop_streaming(self) -> None:
-        if not self._streaming():
-            return
-        for source in self._sources.values():
-            source.stop()
-        self.logger.info("Streaming stopped")
+        self.frames.start(self._frame_shape(), self._stream_keywords())
 
     def _set_frame_source(self, name: str) -> None:
         with self._streaming_paused():
-            self._source_name = SourceName(name.lower())
+            self.frames.source_name = SourceName(name.lower())
 
     @contextmanager
     def _streaming_paused(self) -> Iterator[None]:
@@ -586,8 +612,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
         If the body raises, streaming stays stopped and the error reaches the client.
         """
-        was_streaming = self._streaming()
-        self._stop_streaming()
+        was_streaming = self.frames.streaming
+        self.frames.stop()
         yield
         if was_streaming:
             self._start_streaming()
@@ -616,7 +642,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _start_warmup(self) -> None:
         _confirm(self._connected(), "warm up: the daemon is not connected to it")
-        self._stop_streaming()
+        self.frames.stop()
         self.warmup.start()
 
     def _refuse_while_warming(self, action: str) -> None:
@@ -635,7 +661,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         # Opening the camera sets its target to -60 C, so it cools again
         self.warmup.reset()
         # A guard switched off by keyword lasts only until the next connect
-        self.camera.em_gain_requires_cold = self._safety.em_gain_cold_guard
+        self.camera.em_gain_requires_cold = self._configured_cold_guard
         # The driver logs the camera it connected to
         self.camera.connect()
         self._refresh_stream()
@@ -665,7 +691,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _stop_streaming_quietly(self) -> bool:
         try:
-            self._stop_streaming()
+            self.frames.stop()
         except RuntimeError as error:
             self.logger.error("Could not stop streaming: %s", error)
             return False

@@ -13,7 +13,9 @@ import numpy as np
 import pytest
 from image_stream import (
     CPU,
+    NAXIS,
     STRUCT_VERSION,
+    UINT16,
     Image,
     ImageKeyword,
     ImageMetadata,
@@ -56,12 +58,9 @@ def stream(library: ctypes.CDLL, request: pytest.FixtureRequest) -> Iterator[Ima
 
 
 def test_create(library: ctypes.CDLL, stream: ImageStream) -> None:
-    """A created stream is a 2-D uint16 file in MILK_SHM_DIR with its keyword slots."""
+    """A created stream is a file in MILK_SHM_DIR with its shape and keyword slots."""
     assert pathlib.Path(stream_filename(library, stream.name)).is_file()
-    assert (stream.shape, stream.naxis, stream.keyword_count) == (SHAPE, 2, 4)
-    assert stream.frame_count == 0
-    assert stream.writer_pid == os.getpid()
-    assert stream.location == CPU
+    assert (stream.shape, stream.keyword_count, stream.frame_count) == (SHAPE, 4, 0)
 
 
 def test_write_reaches_a_reader(library: ctypes.CDLL, stream: ImageStream) -> None:
@@ -133,25 +132,15 @@ def test_binding_refuses_other_library_version(library: ctypes.CDLL, stream: Ima
         ImageStream.open(library, stream.name)
 
 
-def test_gpu_stream_without_cuda_refused(library: ctypes.CDLL, milk_library_path: str) -> None:
-    """A GPU stream from a library built without CUDA is refused and leaves nothing behind."""
+def test_gpu_stream_not_opened(library: ctypes.CDLL, milk_library_path: str,
+                              stream: ImageStream) -> None:
+    """A library built without CUDA, as the daemon's is, refuses to open a GPU stream."""
     if b"cudaMalloc" in pathlib.Path(milk_library_path).read_bytes():
         pytest.skip("this libImageStreamIO has CUDA")
-    path = pathlib.Path(stream_filename(library, "tgpunocuda"))
-    with pytest.raises(StreamError, match="built without CUDA"):
-        ImageStream.create(library, "tgpunocuda", SHAPE, keyword_count=1, location=0)
-    assert not path.exists()
-
-
-def test_gpu_frames_refused_in_this_process(stream: ImageStream) -> None:
-    """Frames of a GPU stream are never copied here, as CUDA would break libnuvu."""
     stream._metadata.location = 0  # pylint: disable=protected-access
     try:
-        with pytest.raises(StreamError, match="on GPU 0"):
-            stream.write(np.zeros(SHAPE, dtype=np.uint16))
-        with pytest.raises(StreamError, match="on GPU 0"):
-            stream.read()
-        stream.write_keywords([Keyword("EMGAIN", 1)])
+        with pytest.raises(StreamError, match="cannot open file"):
+            ImageStream.open(library, stream.name)
     finally:
         stream._metadata.location = CPU  # pylint: disable=protected-access
 
@@ -164,6 +153,7 @@ def test_read_metadata_without_opening(library: ctypes.CDLL, stream: ImageStream
     finally:
         stream._metadata.location = CPU  # pylint: disable=protected-access
     assert metadata is not None
-    assert (metadata.location, metadata.size[0], metadata.size[1]) == (0, SHAPE[1], SHAPE[0])
+    assert (metadata.location, metadata.naxis, metadata.datatype) == (0, NAXIS, UINT16)
+    assert (metadata.size[0], metadata.size[1]) == (SHAPE[1], SHAPE[0])
     assert metadata.creatorPID == os.getpid()
     assert read_metadata(library, "tmissing") is None

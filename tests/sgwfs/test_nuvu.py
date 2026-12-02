@@ -1,15 +1,19 @@
 """Tests for the Nuvu camera daemon, run against the bring-up harness's fake SDK."""
+# pylint: disable=redefined-outer-name
 import re
 from collections.abc import Callable
+from types import ModuleType
 from typing import Any
 
 import pytest
 from fake_sdk import FakeSdk
-from keyword_client import get, put
+from keyword_client import Started, get, keywords, put, wait_for
 from libby.keyword import Keyword
 
 SHUTTER_CLOSE = 2
-Started = tuple[Any, dict[str, Keyword]]
+FAST_POLL_S = 0.01
+STILL_COLD_C = -70.0
+NOW_SAFE_C = -55.0
 
 
 def test_start_connects_and_reports_identity(started: Started) -> None:
@@ -38,7 +42,7 @@ def test_camera_off_starts_disconnected(make_daemon: Callable[[dict[str, Any]], 
     fake_sdk.cameras = 0
     daemon = make_daemon(nuvu_config)
     daemon.on_start()
-    kws = {kw.name: kw for kw in daemon.libby.keyword_registry.drain()}
+    kws = keywords(daemon)
     assert get(kws["isconnected"]) is False
     assert not kws["ccdtemp"].handle({})["ok"]
     safe = put(kws["safe"], True)
@@ -211,7 +215,7 @@ def test_target_temp_floor_from_config(make_daemon: Callable[[dict[str, Any]], A
     nuvu_config["limits"] = {"min_target_temp": -65}
     daemon = make_daemon(nuvu_config)
     daemon.on_start()
-    kws = {kw.name: kw for kw in daemon.libby.keyword_registry.drain()}
+    kws = keywords(daemon)
     assert put(kws["targettemp"], -65.0)["ok"]
 
 
@@ -229,3 +233,121 @@ def test_analog_settings(started: Started) -> None:
     for name, value in (("analoggain", 2), ("analogoffset", 10)):
         assert put(kws[name], value)["ok"], name
         assert get(kws[name]) == value, name
+
+
+@pytest.fixture
+def fast_warmup(nuvu_daemon: ModuleType, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Poll the CCD every few milliseconds instead of every few seconds."""
+    monkeypatch.setattr(nuvu_daemon, "WARMUP_POLL_S", FAST_POLL_S)
+    return nuvu_daemon
+
+
+@pytest.fixture
+def cold(fake_sdk: FakeSdk) -> FakeSdk:
+    """A camera at -80 C whose warm-up stops short of the -60 C safe temperature."""
+    fake_sdk.state.update(cold=True, warms_to=STILL_COLD_C)
+    fake_sdk.state["temps"][0] = -80.0
+    return fake_sdk
+
+
+def _wait_for_warmup(kws: dict[str, Keyword], start: str) -> str:
+    wait_for(lambda: str(get(kws["warmupstatus"])).startswith(start), f"warmupstatus {start}")
+    return str(get(kws["warmupstatus"]))
+
+
+@pytest.mark.usefixtures("fast_warmup")
+def test_warmup_reaches_ready(started: Started, fake_sdk: FakeSdk) -> None:
+    """warmup has the SDK warm the detector and reports ready once the CCD is safe."""
+    _, kws = started
+    assert get(kws["warmupstatus"]) == "idle"
+    assert put(kws["warmup"], True)["ok"]
+    status = _wait_for_warmup(kws, "ready to power off")
+    assert status == "ready to power off: CCD 20.0 C, safe from -60.0 C"
+    assert "ncCamPrepareShutdown" in fake_sdk.names()
+
+
+@pytest.mark.usefixtures("fast_warmup")
+def test_warming_refuses_what_would_undo_it(started: Started, cold: FakeSdk) -> None:
+    """While warming, cooling, EM gain and streaming are refused; once ready, a target resets it."""
+    _, kws = started
+    assert put(kws["warmup"], True)["ok"]
+    _wait_for_warmup(kws, "warming: CCD -70.0 C")
+    for name, value in (("targettemp", -40.0), ("emgain", 1), ("isstreaming", True)):
+        reply = put(kws[name], value)
+        assert not reply["ok"], name
+        assert "while the detector warms up" in reply["error"], name
+    cold.state["temps"][0] = NOW_SAFE_C
+    _wait_for_warmup(kws, "ready to power off: CCD -55.0 C")
+    assert put(kws["targettemp"], -40.0)["ok"]
+    assert get(kws["warmupstatus"]) == "idle"
+
+
+@pytest.mark.usefixtures("fast_warmup", "cold")
+def test_disconnect_stops_watching(started: Started) -> None:
+    """Disconnecting mid warm-up reports it unfinished; reconnecting starts afresh."""
+    _, kws = started
+    assert put(kws["warmup"], True)["ok"]
+    _wait_for_warmup(kws, "warming")
+    assert put(kws["isconnected"], False)["ok"]
+    assert get(kws["warmupstatus"]) == (
+        "failed: stopped watching before the CCD was safe (disconnected)")
+    assert put(kws["isconnected"], True)["ok"]
+    assert get(kws["warmupstatus"]) == "idle"
+
+
+@pytest.mark.usefixtures("cold")
+def test_warmup_gives_up(started: Started, fast_warmup: ModuleType,
+                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CCD that stays too cold is reported as failed after the time limit."""
+    _, kws = started
+    monkeypatch.setattr(fast_warmup, "WARMUP_TIMEOUT_S", 0.05)
+    assert put(kws["warmup"], True)["ok"]
+    _wait_for_warmup(kws, "failed: CCD still too cold")
+
+
+@pytest.mark.usefixtures("fast_warmup")
+def test_unknown_safe_temperature_is_never_safe(started: Started) -> None:
+    """Without a safe shutdown temperature the warm-up never reports ready."""
+    _, kws = started
+
+    def no_safe_temperature(_self: FakeSdk, _cam: Any, _temp: Any, dont_care: Any) -> int:
+        dont_care._obj.value = 1  # pylint: disable=protected-access
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FakeSdk, "_ncCamGetSafeShutdownTemperature", no_safe_temperature)
+        assert put(kws["warmup"], True)["ok"]
+        _wait_for_warmup(kws, "warming: CCD or safe shutdown temperature unavailable")
+        assert put(kws["isconnected"], False)["ok"]
+
+
+def test_warmup_refused(started: Started, make_daemon: Callable[[dict[str, Any]], Any],
+                        nuvu_config: dict[str, Any], fake_sdk: FakeSdk) -> None:
+    """A camera that refuses to warm up, or is not connected, is reported and left idle."""
+    _, kws = started
+
+    def refuse(_self: FakeSdk, _cam: Any, _blocking: Any, _callback: Any) -> int:
+        return 1
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FakeSdk, "_ncCamPrepareShutdown", refuse)
+        reply = put(kws["warmup"], True)
+    assert not reply["ok"]
+    assert "did not start warming up" in reply["error"]
+    assert get(kws["warmupstatus"]) == "idle"
+
+    fake_sdk.cameras = 0
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    reply = put(keywords(daemon)["warmup"], True)
+    assert not reply["ok"]
+    assert "not connected" in reply["error"]
+
+
+@pytest.mark.usefixtures("milk_library", "fast_warmup")
+def test_warmup_stops_streaming(started: Started) -> None:
+    """Starting a warm-up stops streaming first."""
+    _, kws = started
+    assert put(kws["isstreaming"], True)["ok"]
+    assert put(kws["warmup"], True)["ok"]
+    assert get(kws["isstreaming"]) is False

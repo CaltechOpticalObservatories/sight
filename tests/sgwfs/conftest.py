@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from fake_sdk import FakeSdk
-from libby.keyword import Keyword
+from keyword_client import Started, keywords
 from libby.keyword_registry import KeywordRegistry
 from nuvu import nuvu_camera  # pylint: disable=no-name-in-module
 
@@ -89,17 +89,22 @@ def nuvu_config(milk_library_path: str, request: pytest.FixtureRequest) -> dict[
     }
 
 
+@pytest.fixture(scope="session")
+def nuvu_daemon() -> ModuleType:
+    """The Nuvu daemon script as a module, for tests that patch its constants."""
+    return load_daemon_script("nuvu")
+
+
 @pytest.fixture
-def make_daemon(fake_sdk: FakeSdk  # pylint: disable=unused-argument
+def make_daemon(nuvu_daemon: ModuleType,
+                fake_sdk: FakeSdk  # pylint: disable=unused-argument
                 ) -> Callable[[dict[str, Any]], Any]:
     """Build a NuvuDaemon from a config, with a keyword registry in place of the broker.
 
     Depends on fake_sdk so every driver the daemon builds loads the fake.
     """
-    module = load_daemon_script("nuvu")
-
     def build(config: dict[str, Any]) -> Any:
-        daemon = module.NuvuDaemon.from_config(config)
+        daemon = nuvu_daemon.NuvuDaemon.from_config(config)
         daemon.libby = SimpleNamespace(keyword_registry=KeywordRegistry())
         return daemon
 
@@ -108,8 +113,8 @@ def make_daemon(fake_sdk: FakeSdk  # pylint: disable=unused-argument
 
 @pytest.fixture
 def started(make_daemon: Callable[[dict[str, Any]], Any],
-            nuvu_config: dict[str, Any]) -> tuple[Any, dict[str, Keyword]]:
+            nuvu_config: dict[str, Any]) -> Started:
     """A started daemon and its keywords by name."""
     daemon = make_daemon(nuvu_config)
     daemon.on_start()
-    return daemon, {kw.name: kw for kw in daemon.libby.keyword_registry.drain()}
+    return daemon, keywords(daemon)
