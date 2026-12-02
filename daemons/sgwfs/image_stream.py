@@ -13,7 +13,8 @@ the shared-memory file, and its frame buffer is a CUDA allocation that readers m
 CUDA IPC handle. That needs a libImageStreamIO built with USE_CUDA=ON, and the buffer lives only
 as long as the creating process. Frames of a GPU stream must be copied in with CUDA, which needs
 libcudart and so the system C++ runtime: this module refuses that in its own process and leaves
-GPU frames to a writer without libnuvu (the C frame writer).
+GPU frames to a writer without libnuvu (the C frame writer, see frame_writer/gpu_stream.h).
+A library built without CUDA, as the daemon's is, cannot open a GPU stream at all.
 """
 # ctypes structs and unions are data layouts with no methods of their own
 # pylint: disable=too-few-public-methods
