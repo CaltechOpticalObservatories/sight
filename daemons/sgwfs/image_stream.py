@@ -21,6 +21,7 @@ A library built without CUDA, as the daemon's is, cannot open a GPU stream at al
 from __future__ import annotations
 
 import ctypes
+import pathlib
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
@@ -89,7 +90,8 @@ class ImageKeyword(ctypes.Structure):
 class ImageMetadata(ctypes.Structure):
     """The leading fields of IMAGE_METADATA, up to the keyword count.
 
-    Only ever used through a pointer into shared memory, so the fields after NBkw are left out.
+    Used through a pointer into shared memory or as a copy of a stream file's start, so the
+    fields after NBkw are left out.
     """
 
     _fields_ = [("version", ctypes.c_char * 32),
@@ -188,6 +190,29 @@ def stream_filename(library: ctypes.CDLL, name: str) -> str:
     return buffer.value.decode()
 
 
+def read_metadata(library: ctypes.CDLL, name: str) -> ImageMetadata | None:
+    """Return a copy of stream name's metadata, or None if there is no such stream.
+
+    Reads the start of the stream file rather than opening the stream, so it also works for
+    a stream on a GPU, which a library built without CUDA cannot open.
+    :raises StreamError: if the file is too short to be a stream
+    """
+    path = pathlib.Path(stream_filename(library, name))
+    try:
+        with path.open("rb") as file:
+            data = file.read(ctypes.sizeof(ImageMetadata))
+    except FileNotFoundError:
+        return None
+    if len(data) < ctypes.sizeof(ImageMetadata):
+        raise StreamError(f"{path} is too short to be a stream")
+    return ImageMetadata.from_buffer_copy(data)
+
+
+def struct_version(metadata: ImageMetadata) -> str:
+    """IMAGESTRUCT_VERSION the stream was made with."""
+    return bytes(metadata.version).split(b"\0", 1)[0].decode()
+
+
 def _check(code: int, action: str) -> None:
     if code != SUCCESS:
         raise StreamError(f"could not {action}: ImageStreamIO error {code} "
@@ -252,7 +277,7 @@ class ImageStream:
         """Wrap image, refusing a stream laid out by another ImageStreamIO version."""
         stream = cls(library, image)
         name = stream.name
-        version = bytes(stream._metadata.version).split(b"\0", 1)[0].decode()
+        version = struct_version(stream._metadata)
         if version != STRUCT_VERSION:
             stream.close()
             raise StreamError(f"stream {name} has struct version {version!r}; this binding "

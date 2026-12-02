@@ -5,23 +5,11 @@ from typing import Any
 
 import pytest
 from fake_sdk import FakeSdk
+from keyword_client import get, put
 from libby.keyword import Keyword
 
 SHUTTER_CLOSE = 2
 Started = tuple[Any, dict[str, Keyword]]
-
-
-def get(keyword: Keyword) -> Any:
-    """Read a keyword the way a libby client would; return its value."""
-    reply = keyword.handle({})
-    assert reply["ok"], reply
-    return reply["value"]
-
-
-def put(keyword: Keyword, value: Any) -> dict[str, Any]:
-    """Write a keyword the way a libby client would; return the reply."""
-    reply: dict[str, Any] = keyword.handle({"value": value})
-    return reply
 
 
 def test_start_connects_and_reports_identity(started: Started) -> None:

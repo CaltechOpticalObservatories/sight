@@ -130,8 +130,8 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamGetSize(self, cam, width, height):
-        _set(width, 128)
-        _set(height, 128)
+        _set(width, FRAME_SHAPE[1] // self.state["binning"][0])
+        _set(height, FRAME_SHAPE[0] // self.state["binning"][1])
         return NC_SUCCESS
 
     def _ncCamGetBinningMode(self, cam, bin_x, bin_y):

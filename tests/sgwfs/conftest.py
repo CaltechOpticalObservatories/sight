@@ -1,9 +1,15 @@
-"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to the bring-up harness's fake SDK."""
+"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to the bring-up harness's fake SDK.
+
+Streams go to a temporary MILK_SHM_DIR. The stream tests use libImageStreamIO at
+IMAGESTREAMIO_LIBRARY or the MILK install path, and skip where it is not installed (CI).
+"""
 # pylint: disable=redefined-outer-name
+import ctypes
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
@@ -13,7 +19,39 @@ from libby.keyword import Keyword
 from libby.keyword_registry import KeywordRegistry
 from nuvu import nuvu_camera  # pylint: disable=no-name-in-module
 
+# isort: split
+from image_stream import DEFAULT_LIBRARY, load_library
+
 DAEMON_DIR = pathlib.Path(__file__).resolve().parents[2] / "daemons" / "sgwfs"
+LIBRARY_ENV = "IMAGESTREAMIO_LIBRARY"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def milk_shm_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
+    """Keep every stream of the session in a temporary directory.
+
+    libImageStreamIO reads MILK_SHM_DIR once per process, so it is set before any test runs.
+    """
+    directory = tmp_path_factory.mktemp("milk_shm")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MILK_SHM_DIR", str(directory))
+        yield directory
+
+
+@pytest.fixture(scope="session")
+def milk_library_path() -> str:
+    """Path of the libImageStreamIO the tests use."""
+    return os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY)
+
+
+@pytest.fixture(scope="session")
+def milk_library(milk_library_path: str) -> ctypes.CDLL:
+    """libImageStreamIO; tests that need it skip where it is not installed."""
+    try:
+        library = load_library(milk_library_path)
+    except OSError as error:
+        pytest.skip(f"libImageStreamIO not available: {error}")
+    return library
 
 
 def load_daemon_script(name: str) -> ModuleType:
@@ -37,8 +75,8 @@ def fake_sdk(monkeypatch: pytest.MonkeyPatch) -> FakeSdk:
 
 
 @pytest.fixture
-def nuvu_config() -> dict[str, Any]:
-    """A daemon config like config/sgwfs/sgwfs_nuvu.yaml."""
+def nuvu_config(milk_library_path: str, request: pytest.FixtureRequest) -> dict[str, Any]:
+    """A daemon config like config/sgwfs/sgwfs_nuvu.yaml, with a stream of the test's own."""
     return {
         "peer_id": "nuvu",
         "group_id": "sgwfs",
@@ -46,6 +84,8 @@ def nuvu_config() -> dict[str, Any]:
             "camera": {"serial_number": "SN06283454", "unit": 0, "channel": 0},
             "em_gain": {"limit": 1000, "requires_cold": True, "max_ccd_temp": -30.0},
         },
+        "frames": {"library": milk_library_path,
+                   "stream": f"t{abs(hash(request.node.name)) % 10**9}"},
     }
 
 

@@ -1,8 +1,6 @@
 """Tests for the ImageStreamIO binding.
 
-The layout tests always run. The stream tests need libImageStreamIO; they use the library
-at IMAGESTREAMIO_LIBRARY or the MILK install path, put streams in a temporary MILK_SHM_DIR,
-and skip where the library is not installed (CI).
+The layout tests always run; the stream tests skip where libImageStreamIO is not installed.
 """
 # pylint: disable=redefined-outer-name
 import ctypes
@@ -15,7 +13,6 @@ import numpy as np
 import pytest
 from image_stream import (
     CPU,
-    DEFAULT_LIBRARY,
     STRUCT_VERSION,
     Image,
     ImageKeyword,
@@ -23,11 +20,10 @@ from image_stream import (
     ImageStream,
     Keyword,
     StreamError,
-    load_library,
+    read_metadata,
     stream_filename,
 )
 
-LIBRARY_ENV = "IMAGESTREAMIO_LIBRARY"
 SHAPE = (4, 6)
 
 
@@ -44,17 +40,10 @@ def test_layout_matches_headers(struct: type[ctypes.Structure], size: int | None
     assert {name: getattr(struct, name).offset for name in offsets} == offsets
 
 
-@pytest.fixture(scope="module")
-def library(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
-    """libImageStreamIO, with streams in a temporary directory."""
-    # The library reads MILK_SHM_DIR once and caches it, so set it before any call
-    os.environ["MILK_SHM_DIR"] = str(tmp_path_factory.mktemp("shm"))
-    path = os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY)
-    try:
-        loaded = load_library(path)
-    except OSError as error:
-        pytest.skip(f"libImageStreamIO not available: {error}")
-    return loaded
+@pytest.fixture
+def library(milk_library: ctypes.CDLL) -> ctypes.CDLL:
+    """libImageStreamIO, with streams in the session's temporary directory."""
+    return milk_library
 
 
 @pytest.fixture
@@ -144,10 +133,9 @@ def test_binding_refuses_other_library_version(library: ctypes.CDLL, stream: Ima
         ImageStream.open(library, stream.name)
 
 
-def test_gpu_stream_without_cuda_refused(library: ctypes.CDLL) -> None:
+def test_gpu_stream_without_cuda_refused(library: ctypes.CDLL, milk_library_path: str) -> None:
     """A GPU stream from a library built without CUDA is refused and leaves nothing behind."""
-    library_path = pathlib.Path(os.environ.get(LIBRARY_ENV, DEFAULT_LIBRARY))
-    if b"cudaMalloc" in library_path.read_bytes():
+    if b"cudaMalloc" in pathlib.Path(milk_library_path).read_bytes():
         pytest.skip("this libImageStreamIO has CUDA")
     path = pathlib.Path(stream_filename(library, "tgpunocuda"))
     with pytest.raises(StreamError, match="built without CUDA"):
@@ -166,3 +154,16 @@ def test_gpu_frames_refused_in_this_process(stream: ImageStream) -> None:
         stream.write_keywords([Keyword("EMGAIN", 1)])
     finally:
         stream._metadata.location = CPU  # pylint: disable=protected-access
+
+
+def test_read_metadata_without_opening(library: ctypes.CDLL, stream: ImageStream) -> None:
+    """Metadata reads from the file, also for a GPU stream, and is None for a missing one."""
+    stream._metadata.location = 0  # pylint: disable=protected-access
+    try:
+        metadata = read_metadata(library, stream.name)
+    finally:
+        stream._metadata.location = CPU  # pylint: disable=protected-access
+    assert metadata is not None
+    assert (metadata.location, metadata.size[0], metadata.size[1]) == (0, SHAPE[1], SHAPE[0])
+    assert metadata.creatorPID == os.getpid()
+    assert read_metadata(library, "tmissing") is None
