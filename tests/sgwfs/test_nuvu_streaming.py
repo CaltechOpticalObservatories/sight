@@ -150,7 +150,7 @@ def test_streaming_needs_library(make_daemon: Callable[[dict[str, Any]], Any],
     kws = {kw.name: kw for kw in daemon.libby.keyword_registry.drain()}
     reply = put(kws["isstreaming"], True)
     assert not reply["ok"]
-    assert "frame stream unavailable" in reply["error"]
+    assert "unavailable: cannot load" in reply["error"]
 
 
 @pytest.mark.parametrize("source, outcome", [("grabber", "grabber"),

@@ -18,6 +18,7 @@ from image_stream import (
     ImageStream,
     Keyword,
     StreamError,
+    load_library,
     read_metadata,
     struct_version,
 )
@@ -67,15 +68,31 @@ def _mismatch(metadata: ImageMetadata | None, shape: tuple[int, int] | None) -> 
 
 
 class FrameStream:
-    """The daemon's handle on its frame stream, kept matching the camera."""
+    """The daemon's handle on its frame stream, kept matching the camera.
 
-    def __init__(self, library: ctypes.CDLL, name: str) -> None:
-        self._library = library
+    The camera is worth running without frames, so a library that does not load leaves the
+    stream unavailable, with the reason, rather than raising.
+    """
+
+    def __init__(self, library_path: str, name: str) -> None:
         self.name = name
+        self.unavailable = ""
+        self._library: ctypes.CDLL | None = None
         self._stream: ImageStream | None = None
+        try:
+            self._library = load_library(library_path)
+        except OSError as error:
+            self.unavailable = f"cannot load {library_path}: {error}"
+
+    @property
+    def available(self) -> bool:
+        """True if libImageStreamIO loaded."""
+        return self._library is not None
 
     def status(self, shape: tuple[int, int] | None) -> str:
-        """Describe the stream: 'ok: ...', 'missing' or 'incompatible: <reason>'."""
+        """Describe the stream: ok, missing, incompatible or unavailable, with details."""
+        if self._library is None:
+            return f"unavailable: {self.unavailable}"
         metadata = read_metadata(self._library, self.name)
         if metadata is None:
             return MISSING
@@ -91,7 +108,7 @@ class FrameStream:
         :returns: why the stream was created, or None if it was reused
         :raises StreamError: if a running process's GPU stream holds the name
         """
-        problem = _mismatch(read_metadata(self._library, self.name), shape)
+        problem = _mismatch(read_metadata(self._loaded(), self.name), shape)
         if problem is None:
             # Re-attach, as another process may have replaced the file since this handle opened
             self.close()
@@ -107,7 +124,7 @@ class FrameStream:
         """
         self._refuse_running_gpu_writer("replace")
         self.close()
-        self._stream = ImageStream.create(self._library, self.name, shape, KEYWORD_SLOTS)
+        self._stream = ImageStream.create(self._loaded(), self.name, shape, KEYWORD_SLOTS)
 
     def write_metadata(self, keywords: list[Keyword]) -> None:
         """Write keywords into the stream for its readers."""
@@ -130,11 +147,16 @@ class FrameStream:
         """
         if self._stream is None:
             self._refuse_running_gpu_writer("open")
-            self._stream = ImageStream.open(self._library, self.name)
+            self._stream = ImageStream.open(self._loaded(), self.name)
         return self._stream
 
+    def _loaded(self) -> ctypes.CDLL:
+        if self._library is None:
+            raise StreamError(f"frame stream {self.name} unavailable: {self.unavailable}")
+        return self._library
+
     def _refuse_running_gpu_writer(self, action: str) -> None:
-        metadata = read_metadata(self._library, self.name)
+        metadata = read_metadata(self._loaded(), self.name)
         if (metadata is not None and metadata.location != CPU
                 and _process_running(metadata.creatorPID)):
             raise StreamError(f"cannot {action} {self.name}: it is on GPU {metadata.location} "
