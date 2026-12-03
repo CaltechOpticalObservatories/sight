@@ -298,7 +298,8 @@ In another shell, expect each refusal to name the reason:
 .. code-block:: bash
 
    libby show sgwfs.nuvu.isconnected              # false
-   libby show sgwfs.nuvu.streamstatus             # missing (edttake has not run)
+   libby show sgwfs.nuvu.streamstatus             # missing (edttake has not run); unavailable
+                                                  # if streams would land in /tmp: mount /milk/shm
    libby modify --timeout 60 sgwfs.nuvu.isconnected true   # refused: did not connect
    libby modify sgwfs.nuvu.safe 1                 # refused: not connected
    libby modify sgwfs.nuvu.isstreaming true       # refused: not connected
@@ -361,10 +362,15 @@ Settle, and record in the session log:
   With the daemon stopped, in ``/opt/sight/venv/bin/python3``: ``connect(0, 0)``,
   ``set_shutter_mode("close")``, ``set_serial_only()``, ``start()``, then time
   ``read_image()``, then ``abort()`` and ``disconnect()``. If it waits, the driver should refuse reads in serial-only mode.
-- Does ``systemctl cat sight@sgwfs_nuvu`` show the default ``KillMode`` (control-group)? A
-  crashed daemon then takes its edttake with it; otherwise the next connect opens the camera
-  and selects readout mode 1, before serial-only mode is set, on a channel edttake still
-  uses.
+- Does ``systemctl show -p KillMode sight@sgwfs_nuvu`` say ``mixed``? Under the default
+  (control-group) ``sight stop`` also sends SIGTERM to edttake, so every stop removes the
+  stream and logs a false grabber failure. Until instrumentctl's template sets it, add it for
+  this instance with ``sudo systemctl edit sight@sgwfs_nuvu`` (``[Service]``,
+  ``KillMode=mixed``). Then, while streaming: does ``sight stop sgwfs_nuvu`` leave
+  ``nuvu_frame`` in ``/milk/shm``, with no "exited by itself" in the log? After ``sudo kill
+  -9`` of the daemon's main pid, is edttake gone before systemd restarts the daemon? If not,
+  the next connect opens the camera and selects readout mode 1, before serial-only mode is
+  set, on a channel edttake still uses.
 - Does ``framerate`` report in serial-only mode, or only edttake's ``MFRATE``?
 - Are ``exposuretime``, ``emgain`` and ``shutter`` accepted while acquiring?
 

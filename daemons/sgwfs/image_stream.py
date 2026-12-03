@@ -14,6 +14,7 @@ metadata offsets relied on.
 from __future__ import annotations
 
 import ctypes
+import os
 import pathlib
 from typing import Final
 
@@ -35,6 +36,10 @@ IMAGE_NAME_LENGTH: Final = 80
 FILENAME_LENGTH: Final = 1024
 # A 2-D stream: width and height
 NAXIS: Final = 2
+# Where the library puts streams, in the order it tries them (ImageStreamIO_shmdirname)
+SHM_DIR_ENV: Final = "MILK_SHM_DIR"
+SHARED_MEMORY_DIRECTORY: Final = pathlib.Path("/milk/shm")
+FALLBACK_DIRECTORY: Final = pathlib.Path("/tmp")
 
 
 class _Timespec(ctypes.Structure):
@@ -98,6 +103,13 @@ def load_library(path: str = DEFAULT_LIBRARY) -> ctypes.CDLL:
         function.argtypes = argtypes
         function.restype = restype
     return library
+
+
+def stream_directory() -> pathlib.Path:
+    """Directory the library puts streams in, chosen as it does: the first that exists."""
+    candidates = (os.environ.get(SHM_DIR_ENV), SHARED_MEMORY_DIRECTORY)
+    return next((pathlib.Path(candidate) for candidate in candidates
+                 if candidate and pathlib.Path(candidate).is_dir()), FALLBACK_DIRECTORY)
 
 
 def stream_filename(library: ctypes.CDLL, name: str) -> pathlib.Path:

@@ -5,17 +5,22 @@ The layout test always runs; the stream tests skip where libImageStreamIO is not
 # pylint: disable=redefined-outer-name
 import ctypes
 import os
+import pathlib
 
+import image_stream
 import pytest
 from image_stream import (
     CPU,
+    FALLBACK_DIRECTORY,
     NAXIS,
+    SHM_DIR_ENV,
     STRUCT_VERSION,
     UINT16,
     ImageMetadata,
     StreamError,
     read_metadata,
     remove_stream,
+    stream_directory,
     stream_filename,
     struct_version,
 )
@@ -28,6 +33,20 @@ def test_metadata_layout_matches_headers() -> None:
     """Offsets match a probe compiled against the milk-1.03.00 headers."""
     offsets = {"size": 116, "cnt0": 264, "write": 288, "NBkw": 290}
     assert {name: getattr(ImageMetadata, name).offset for name in offsets} == offsets
+
+
+def test_stream_directory_falls_back_as_the_library_does(tmp_path: pathlib.Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """MILK_SHM_DIR if it exists, then /milk/shm, then /tmp."""
+    override = tmp_path / "override"
+    shared = tmp_path / "shared"
+    monkeypatch.setenv(SHM_DIR_ENV, str(override))
+    monkeypatch.setattr(image_stream, "SHARED_MEMORY_DIRECTORY", shared)
+    assert stream_directory() == FALLBACK_DIRECTORY
+    shared.mkdir()
+    assert stream_directory() == shared
+    override.mkdir()
+    assert stream_directory() == override
 
 
 @pytest.fixture

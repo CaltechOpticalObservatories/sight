@@ -45,8 +45,8 @@ class FakeSdk:
             "temps": [-60.0 if cold else 22.0, 31.0, 33.0, 41.0, 24.0],
             "target": -60.0 if cold else 20.0, "safe": -60.0, "warms_to": 20.0,
             "exposure": 0.0, "timeout": 1001, "grabber_use": GrabberUse.SERIAL_AND_IMAGES,
-            "readout_mode": 1, "pixel_depth": 16, "waiting": 0.0, "trigger": (0, 1),
-            "binning": (1, 1), "analog_gain": 1, "analog_offset": 0,
+            "readout_mode": 1, "pixel_depth": 16, "image_offset": (0, 0), "waiting": 0.0,
+            "trigger": (0, 1), "binning": (1, 1), "analog_gain": 1, "analog_offset": 0,
         }
         self.serial_only_refused = False
 
@@ -136,8 +136,8 @@ class FakeSdk:
         return NC_SUCCESS
 
     def _ncCamGetFrameGrabberDataRegion(self, cam, offset_x, offset_y, width, height):
-        _set(offset_x, 0)
-        _set(offset_y, 0)
+        _set(offset_x, self.state["image_offset"][0])
+        _set(offset_y, self.state["image_offset"][1])
         _set(width, FRAME_SHAPE[1] // self.state["binning"][0])
         _set(height, FRAME_SHAPE[0] // self.state["binning"][1])
         return NC_SUCCESS

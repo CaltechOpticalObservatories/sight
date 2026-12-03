@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import logging
+import pathlib
 import signal
 import subprocess
 import threading
@@ -19,7 +20,10 @@ from typing import Any, Final
 from image_stream import (
     CPU,
     DEFAULT_LIBRARY,
+    FALLBACK_DIRECTORY,
     NAXIS,
+    SHARED_MEMORY_DIRECTORY,
+    SHM_DIR_ENV,
     STRUCT_VERSION,
     UINT16,
     ImageMetadata,
@@ -27,6 +31,7 @@ from image_stream import (
     load_library,
     read_metadata,
     remove_stream,
+    stream_directory,
     struct_version,
 )
 
@@ -109,6 +114,15 @@ def _found(metadata: ImageMetadata) -> Shape:
     return int(metadata.size[1]), int(metadata.size[0])
 
 
+def _misplaced(directory: pathlib.Path) -> str:
+    """Return why streams in directory would reach no reader, or an empty string."""
+    if directory != FALLBACK_DIRECTORY:
+        return ""
+    # The sight unit runs with PrivateTmp, so readers outside it would never see the stream
+    return (f"streams would go to {directory}, private to the daemon's service; mount "
+            f"{SHARED_MEMORY_DIRECTORY} or set {SHM_DIR_ENV}, then restart the daemon")
+
+
 def _mismatch(metadata: ImageMetadata | None, shape: Shape | None) -> str | None:
     """Return why the stream does not suit the grabber, or None if it does.
 
@@ -131,11 +145,16 @@ class StreamFile:
     """The grabber's stream, seen through its file; never opened for writing.
 
     The camera is worth running without the stream, so a library that does not load leaves
-    it unavailable, with the reason, rather than raising.
+    it unavailable, with the reason, rather than raising. Streams that would land in /tmp
+    are refused, also with the reason.
     """
 
     def __init__(self, library_path: str, name: str, logger: logging.Logger) -> None:
         self.name = name
+        # The library picks its directory once per process; so does the daemon, here
+        self.misplaced = _misplaced(stream_directory())
+        if self.misplaced:
+            logger.error("Streaming refused: %s", self.misplaced)
         self.unavailable = ""
         self._library: ctypes.CDLL | None = None
         try:
@@ -146,6 +165,8 @@ class StreamFile:
 
     def status(self, shape: Shape | None) -> str:
         """Describe the stream: ok, missing, incompatible or unavailable, with details."""
+        if self.misplaced:
+            return f"unavailable: {self.misplaced}"
         if self._library is None:
             return f"unavailable: {self.unavailable}"
         metadata = read_metadata(self._library, self.name)
@@ -215,7 +236,8 @@ class Grabber:
 
         A stream that fits shape is reused, so its readers stay attached; any other is
         replaced by a fresh one.
-        :raises RuntimeError: if no executable is configured or it does not start
+        :raises RuntimeError: if no executable is configured, the stream would land in /tmp,
+            or the grabber does not start
         """
         if self.running:
             return
@@ -223,15 +245,18 @@ class Grabber:
         self.stop()
         if not self.executable:
             raise RuntimeError("grabber.executable is not set in the config")
+        if self.stream.misplaced:
+            raise RuntimeError(self.stream.misplaced)
         board, channel = port
         command = [self.executable, "-s", self.stream.name, "-u", str(board), "-c", str(channel),
                    "-U", "-l", RUN_UNTIL_STOPPED]
         if self.stream.fits(shape):
             command.append("-R")
         try:
-            # The process outlives this call; stop() and the watcher end and reap it
+            # The process outlives this call; stop() and the watcher end and reap it. Its own
+            # session keeps a terminal's Ctrl-C from stopping it behind the daemon's back
             process = subprocess.Popen(  # pylint: disable=consider-using-with
-                command, stdin=subprocess.DEVNULL)
+                command, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
             raise RuntimeError(f"cannot start grabber {self.executable}: {error}") from error
         self.error = ""

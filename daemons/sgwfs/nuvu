@@ -56,7 +56,7 @@ CONNECT_TIMEOUT_S: Final = 60.0
 # Coldest target for the air-cooled HNü 128 (certificate: -60 C on air, -65 C on liquid);
 # limits.min_target_temp in the config overrides it
 MIN_TARGET_TEMP_C: Final = -60.0
-PAIR_SEPARATOR: Final = ","
+VALUE_SEPARATOR: Final = ","
 LIST_SEPARATOR: Final = ";"
 WARMUP_POLL_S: Final = 2.0
 # Warming from -85 C (liquid cooling) to -60 C takes minutes; half an hour means the SDK is not
@@ -105,7 +105,7 @@ def _number(value: Any, where: str) -> float:
 
 def _parse_pair(text: str) -> tuple[int, int]:
     """Parse an 'x,y' keyword value into two integers."""
-    parts = text.split(PAIR_SEPARATOR)
+    parts = text.split(VALUE_SEPARATOR)
     if len(parts) != 2:
         raise ValueError(f"expected 'x,y', got {text!r}")
     try:
@@ -441,7 +441,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _binning(self) -> str:
         binning = _required(self.camera.get_binning(), "its binning")
-        return PAIR_SEPARATOR.join(str(value) for value in binning)
+        return VALUE_SEPARATOR.join(str(value) for value in binning)
 
     def _readout_mode(self) -> int:
         mode = _required(self.camera.get_readout_mode(), "its readout mode")
@@ -499,6 +499,10 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                         getter=self._stream_status,
                         description="Frame stream: 'ok: <size>, <frames>, <writer>', 'missing', "
                                     "'incompatible: <reason>' or 'unavailable: <reason>'.")
+        registry.string("imageregion",
+                        getter=self._image_region,
+                        description="Where the image sits in each stream frame, as "
+                                    "'x,y,width,height' in pixels; the rest is grabber padding.")
         registry.trigger("streamcleanup",
                          action=self._cleanup_stream,
                          description="Stop streaming and remove the frame stream and its "
@@ -507,6 +511,11 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     def _grabber_shape(self) -> Shape:
         return grabber_shape(_required(self.camera.get_frame_grabber_buffer_size(),
                                        "its grabber buffer size"))
+
+    def _image_region(self) -> str:
+        region = _required(self.camera.get_frame_grabber_data_region(),
+                           "where the image sits in its grabber buffer")
+        return VALUE_SEPARATOR.join(str(value) for value in region)
 
     def _stream_status(self) -> str:
         return self.grabber.stream.status(self._grabber_shape() if self._connected() else None)

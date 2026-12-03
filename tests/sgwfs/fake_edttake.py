@@ -3,7 +3,7 @@
 Records its arguments, creates the stream as edttake does (kept with -R) when the library
 loads, then runs until SIGINT. Set through the environment:
 
-- FAKE_EDTTAKE_LOG: file it appends its arguments, 'ready' and 'stopped' lines to
+- FAKE_EDTTAKE_LOG: file it appends its arguments, session, 'ready' and 'stopped' lines to
 - FAKE_EDTTAKE_LIBRARY: libImageStreamIO to create the stream with
 - FAKE_EDTTAKE_SHAPE: 'height,width' of that stream, which edttake reads from the board
 - FAKE_EDTTAKE_EXIT: exit at once with this code, as edttake does on a board error
@@ -25,6 +25,7 @@ LIBRARY_ENV: Final = "FAKE_EDTTAKE_LIBRARY"
 SHAPE_ENV: Final = "FAKE_EDTTAKE_SHAPE"
 EXIT_ENV: Final = "FAKE_EDTTAKE_EXIT"
 IGNORE_SIGINT_ENV: Final = "FAKE_EDTTAKE_IGNORE_SIGINT"
+SESSION: Final = "session"
 READY: Final = "ready"
 STOPPED: Final = "stopped"
 
@@ -63,6 +64,7 @@ def main(argv: list[str]) -> int:
     """Run like edttake until SIGINT; return the exit code."""
     args = _parse(argv)
     _record(" ".join(argv))
+    _record(f"{SESSION} {os.getsid(0)}")
     if not args.reuse:
         _create(args.stream)
     if code := os.environ.get(EXIT_ENV):

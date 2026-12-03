@@ -9,18 +9,20 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
+import image_stream
 import nuvu_grabber
 import pytest
 from fake_edttake import (
     EXIT_ENV,
     IGNORE_SIGINT_ENV,
     READY,
+    SESSION,
     SHAPE_ENV,
     STOPPED,
     shape_text,
 )
 from fake_sdk import FRAME_SHAPE, FakeSdk
-from image_stream import stream_filename
+from image_stream import SHM_DIR_ENV, stream_filename
 from keyword_client import Started, get, keywords, put, wait_for
 from nuvu import NC_AUTO_CHANNEL, NC_AUTO_UNIT  # pylint: disable=no-name-in-module
 from nuvu.sdk import GrabberUse
@@ -117,6 +119,15 @@ def test_streaming_runs_grabber_and_camera(started: Started, fake_sdk: FakeSdk,
     assert get(kws["streamingerror"]) == ""
 
 
+def test_grabber_has_its_own_session(started: Started, grabber_log: pathlib.Path) -> None:
+    """A terminal's Ctrl-C reaches only the daemon, which then stops edttake itself."""
+    _, kws = started
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    sessions = [line for line in _lines(grabber_log) if line.startswith(SESSION)]
+    assert sessions and sessions[0] != f"{SESSION} {os.getsid(0)}"
+
+
 def test_streaming_refused_without_executable(make_daemon: Callable[[dict[str, Any]], Any],
                                               nuvu_config: dict[str, Any],
                                               fake_sdk: FakeSdk) -> None:
@@ -128,6 +139,24 @@ def test_streaming_refused_without_executable(make_daemon: Callable[[dict[str, A
     assert not reply["ok"]
     assert "grabber.executable is not set" in reply["error"]
     assert fake_sdk.state["acquiring"] == 0
+
+
+def test_streaming_refused_into_tmp(make_daemon: Callable[[dict[str, Any]], Any],
+                                    nuvu_config: dict[str, Any], fake_sdk: FakeSdk,
+                                    grabber_log: pathlib.Path,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without MILK_SHM_DIR or /milk/shm the stream would land in the unit's private /tmp."""
+    monkeypatch.setenv(SHM_DIR_ENV, str(grabber_log.parent / "missing"))
+    monkeypatch.setattr(image_stream, "SHARED_MEMORY_DIRECTORY", grabber_log.parent / "unmounted")
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    kws = keywords(daemon)
+    assert get(kws["streamstatus"]).startswith("unavailable: streams would go to /tmp")
+    reply = put(kws["isstreaming"], True)
+    assert not reply["ok"]
+    assert "restart the daemon" in reply["error"]
+    assert fake_sdk.state["acquiring"] == 0
+    assert not _runs(grabber_log)
 
 
 def test_streaming_refused_for_8_bit_pixels(make_daemon: Callable[[dict[str, Any]], Any],
@@ -248,6 +277,15 @@ def test_streamstatus(started: Started, milk_library: ctypes.CDLL) -> None:
     assert get(kws["streamstatus"]).startswith("incompatible: 64x64, the camera gives 128x128")
     create_stream(milk_library, name, FRAME_SHAPE, datatype=INT16)
     assert get(kws["streamstatus"]) == "incompatible: not a 2-D uint16 stream"
+
+
+def test_imageregion(started: Started, fake_sdk: FakeSdk) -> None:
+    """imageregion says where the image sits in the grabber buffer and follows binning."""
+    _, kws = started
+    assert get(kws["imageregion"]) == "0,0,128,128"
+    fake_sdk.state["image_offset"] = (0, 2)
+    assert put(kws["binning"], "2,2")["ok"]
+    assert get(kws["imageregion"]) == "0,2,64,64"
 
 
 def test_stream_library_missing(make_daemon: Callable[[dict[str, Any]], Any],
