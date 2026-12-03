@@ -7,10 +7,12 @@ temperatures, readout and gain settings, its connection and a safe state; on sto
 camera goes to the safe state and is closed. It never warms the detector by itself: the
 warmup keyword does, and warmupstatus says when the camera may be powered off.
 
-It keeps the ImageStreamIO frame stream (nuvu_frame) matching the camera: created when
-missing, replaced when it no longer fits, with the camera settings in its keywords. It
-starts and stops the frame source that fills it, and pauses the source around every
-setting change, so settings change safely while streaming.
+The SDK runs in serial-only mode: it controls the camera, and the C frame grabber (edttake)
+takes the images from the EDT board into the ImageStreamIO frame stream (nuvu_frame). No
+Python writes to the stream. The daemon starts and stops the grabber, restarts it around the
+settings the camera refuses during an acquisition or that change the frame size, reports the
+stream, and removes it when asked or when the grabber dies. Exposure, waiting time, EM gain
+and shutter change while streaming.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
@@ -38,13 +40,13 @@ from nuvu import (  # pylint: disable=import-self,no-name-in-module
 )
 
 # isort: split
-from image_stream import Keyword, StreamError
-from nuvu_frames import (
-    DEFAULT_PEAK_CAP_ADU,
-    FrameGuard,
-    Frames,
-    SourceName,
-    check_source,
+from nuvu_grabber import (
+    Grabber,
+    GrabberSettings,
+    Shape,
+    check_pixel_depth,
+    edt_port,
+    grabber_shape,
 )
 
 from sight.driverdaemon import SightDriverDaemon
@@ -134,11 +136,6 @@ def _choice_check(enum_cls: type[IntEnum], excluded: tuple[IntEnum, ...] = ()
 def _check_not_negative(value: float) -> str | None:
     """Return why value is negative, or None."""
     return None if value >= 0 else f"must not be negative, got {value}"
-
-
-def _check_positive(value: float) -> str | None:
-    """Return why value is not above zero, or None."""
-    return None if value > 0 else f"must be above zero, got {value}"
 
 
 class WarmupState(StrEnum):
@@ -243,8 +240,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         super().__init__()
         # Built in on_start, once libby has loaded the config
         self._camera: NuvuCamera | None = None
-        self._frames: Frames | None = None
-        self._guard: FrameGuard | None = None
+        self._grabber: Grabber | None = None
         self._warmup: Warmup | None = None
         self._min_target_temp = MIN_TARGET_TEMP_C
         # The cold guard the config asks for; every connect restores it
@@ -256,14 +252,9 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         return _started(self._camera, "camera")
 
     @property
-    def frames(self) -> Frames:
-        """The frame stream and its sources, built from the frames section of the config."""
-        return _started(self._frames, "frame stream")
-
-    @property
-    def guard(self) -> FrameGuard:
-        """The frame guard, with its cap from the limits section of the config."""
-        return _started(self._guard, "frame guard")
+    def grabber(self) -> Grabber:
+        """The frame grabber and its stream, built from the grabber section of the config."""
+        return _started(self._grabber, "frame grabber")
 
     @property
     def warmup(self) -> Warmup:
@@ -289,13 +280,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._min_target_temp = _number(
             self.get_config("limits.min_target_temp", MIN_TARGET_TEMP_C),
             "limits.min_target_temp")
-        peak_cap = _number(self.get_config("limits.peak_cap", DEFAULT_PEAK_CAP_ADU),
-                           "limits.peak_cap")
-        if reason := _check_positive(peak_cap):
-            raise ValueError(f"limits.peak_cap {reason}")
-        self._guard = FrameGuard(peak_cap, self._go_dark)
-        self._frames = Frames(self.get_config("frames") or {}, self._camera, self._guard,
-                              self.logger)
+        self._grabber = Grabber(GrabberSettings.from_section(self.get_config("grabber") or {}),
+                                self.logger, on_failure=self._grabber_failed)
         self._warmup = Warmup(self._camera, self.logger)
         self._register_daemon_keywords()
         self._register_identity_keywords()
@@ -316,8 +302,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         Streaming stops first; the frame stream stays for its readers.
         """
         self._close()
-        if self._frames is not None:
-            self._frames.close()
+        if self._grabber is not None:
+            self._stop_grabber_quietly()
 
     def _register_daemon_keywords(self) -> None:
         registry = self.keyword_registry
@@ -332,8 +318,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                         description="Status of the camera driver as a (code, message) string.")
         registry.trigger("safe",
                          action=self._safe,
-                         description="Stop streaming, bring EM gain to its minimum, close the "
-                                     "shutter and stop any acquisition. Does not warm the "
+                         description="Stop any acquisition and streaming, bring EM gain to "
+                                     "its minimum and close the shutter. Does not warm the "
                                      "detector.")
         registry.trigger("shutdown",
                          action=self._shutdown,
@@ -406,7 +392,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                      setter=lambda mode: self._apply(self.camera.set_readout_mode, mode,
                                                        action=f"select readout mode {mode}"),
                      description="Readout mode number, see readoutmodes. Selecting one resets "
-                                 "EM gain, analog gain and offset, binning and ROI.")
+                                 "EM gain, analog gain and offset, binning and ROI, and restarts "
+                                 "streaming.")
         registry.string("readoutmodes",
                         getter=self._readout_modes,
                         description="Available readout modes as 'number=name', "
@@ -418,16 +405,16 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         registry.float("exposuretime",
                        getter=lambda: _required(self.camera.get_exposure_time(),
                                                 "its exposure time"),
-                       setter=lambda ms: self._apply(self.camera.set_exposure_time, ms,
-                                                       action=f"accept exposure time {ms} ms"),
+                       setter=lambda ms: _confirm(self.camera.set_exposure_time(ms),
+                                                  f"accept exposure time {ms} ms"),
                        validator=_check_not_negative,
                        units="ms",
                        description="Exposure time.")
         registry.float("waitingtime",
                        getter=lambda: _required(self.camera.get_waiting_time(),
                                                 "its waiting time"),
-                       setter=lambda ms: self._apply(self.camera.set_waiting_time, ms,
-                                                       action=f"accept waiting time {ms} ms"),
+                       setter=lambda ms: _confirm(self.camera.set_waiting_time(ms),
+                                                  f"accept waiting time {ms} ms"),
                        validator=_check_not_negative,
                        units="ms",
                        description="Waiting time between frames.")
@@ -437,7 +424,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                                                           action=f"select trigger mode {mode}"),
                         validator=_choice_check(TriggerMode),
                         description="Trigger mode: internal, or an external or continuous "
-                                    "mode by edge, e.g. ext_low_high.")
+                                    "mode by edge, e.g. ext_low_high. Restarts streaming.")
         registry.string("shutter",
                         getter=self._shutter_mode,
                         setter=lambda mode: _confirm(self.camera.set_shutter_mode(mode),
@@ -450,7 +437,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                             self.camera.set_binning, *_parse_pair(text),
                             action=f"set binning {text}"),
                         validator=_check_pair,
-                        description="On-chip binning as 'x,y'.")
+                        description="On-chip binning as 'x,y'. Restarts streaming.")
 
     def _binning(self) -> str:
         binning = _required(self.camera.get_binning(), "its binning")
@@ -498,123 +485,49 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                      getter=lambda: _required(self.camera.get_analog_gain(), "its analog gain"),
                      setter=lambda gain: self._apply(self.camera.set_analog_gain, gain,
                                                        action=f"accept analog gain {gain}"),
-                     description="Analog gain.")
+                     description="Analog gain. Restarts streaming.")
         registry.int("analogoffset",
                      getter=lambda: _required(self.camera.get_analog_offset(),
                                               "its analog offset"),
                      setter=lambda offset: self._apply(self.camera.set_analog_offset, offset,
                                                          action=f"accept analog offset {offset}"),
-                     description="Analog offset.")
+                     description="Analog offset. Restarts streaming.")
 
     def _register_stream_keywords(self) -> None:
         registry = self.keyword_registry
         registry.string("streamstatus",
                         getter=self._stream_status,
-                        description="Frame stream: 'ok: <size>, <frames>, <creator>', "
-                                    "'missing', 'incompatible: <reason>' or "
-                                    "'unavailable: <reason>'.")
-        registry.trigger("streamflush",
-                         action=self._flush_stream,
-                         description="Reset the frame stream's semaphores; readers stay "
-                                     "attached.")
-        registry.trigger("streamrecreate",
-                         action=self._recreate_stream,
-                         description="Replace the frame stream with a fresh one matching the "
-                                     "camera; readers must re-attach.")
+                        description="Frame stream: 'ok: <size>, <frames>, <writer>', 'missing', "
+                                    "'incompatible: <reason>' or 'unavailable: <reason>'.")
+        registry.trigger("streamcleanup",
+                         action=self._cleanup_stream,
+                         description="Stop streaming and remove the frame stream and its "
+                                     "semaphores; the next start creates a fresh stream.")
 
-    def _frame_shape(self) -> tuple[int, int]:
-        width, height = _required(self.camera.get_size(), "its image size")
-        return height, width
+    def _grabber_shape(self) -> Shape:
+        return grabber_shape(_required(self.camera.get_frame_grabber_buffer_size(),
+                                       "its grabber buffer size"))
 
     def _stream_status(self) -> str:
-        return self.frames.status(self._frame_shape() if self._connected() else None)
+        return self.grabber.stream.status(self._grabber_shape() if self._connected() else None)
 
-    def _flush_stream(self) -> None:
-        with self._streaming_paused():
-            self.frames.flush()
-
-    def _recreate_stream(self) -> None:
-        _confirm(self._connected(), "give its image size: the daemon is not connected to it")
-        with self._streaming_paused():
-            self.frames.recreate(self._frame_shape(), self._stream_keywords())
-        self.logger.info("Recreated frame stream %s on request", self.frames.name)
-
-    def _refresh_stream(self) -> None:
-        """Bring the frame stream up to date with the camera, logging rather than raising.
-
-        The setting or connect that called this has taken effect, and streamstatus shows
-        what is wrong with the stream.
-        """
-        if not self.frames.available or not self._connected():
-            return
-        try:
-            self.frames.update(self._frame_shape(), self._stream_keywords())
-        except (StreamError, RuntimeError) as error:
-            self.logger.error("Frame stream %s not updated: %s", self.frames.name, error)
-
-    def _stream_keywords(self) -> list[Keyword]:
-        """Camera settings for the stream's readers; names follow FITS, at most 8 letters."""
-        camera = self.camera
-        return [
-            Keyword("SERIAL", _required(camera.get_serial_number(), "its serial number"),
-                    "camera serial number"),
-            Keyword("READMODE", self._readout_mode(), "readout mode"),
-            Keyword("EXPTIME", _required(camera.get_exposure_time(), "its exposure time"),
-                    "exposure time, ms"),
-            Keyword("WAITTIME", _required(camera.get_waiting_time(), "its waiting time"),
-                    "waiting time between frames, ms"),
-            Keyword("TRIGGER", self._trigger_mode(), "trigger mode"),
-            Keyword("BINNING", self._binning(), "on-chip binning x,y"),
-            Keyword("EMGAIN", _required(camera.get_em_gain(), "its EM gain"),
-                    "calibrated EM gain"),
-            Keyword("ANAGAIN", _required(camera.get_analog_gain(), "its analog gain"),
-                    "analog gain"),
-            Keyword("ANAOFFS", _required(camera.get_analog_offset(), "its analog offset"),
-                    "analog offset"),
-            Keyword("CCDTEMP", _required(camera.get_temperature(Temperature.CCD),
-                                         "its CCD temperature"),
-                    "CCD temperature when the settings last changed, C"),
-        ]
+    def _cleanup_stream(self) -> None:
+        if self.grabber.running:
+            self._stop_streaming()
+        if self.grabber.stream.remove():
+            self.logger.info("Removed frame stream %s on request", self.grabber.stream.name)
 
     def _register_streaming_keywords(self) -> None:
         registry = self.keyword_registry
         registry.bool("isstreaming",
-                      getter=lambda: self.frames.streaming,
+                      getter=lambda: self.grabber.running,
                       setter=self._set_streaming,
-                      description="Frames flowing from framesource into the frame stream; write "
-                                  "true to start, false to stop.")
-        registry.string("framesource",
-                        getter=lambda: str(self.frames.source_name),
-                        setter=self._set_frame_source,
-                        validator=check_source,
-                        description="What fills the frame stream: sdk (frames read through "
-                                    "the SDK, for testing) or grabber (the C frame writer, not "
-                                    "available yet). Switching while streaming restarts it.")
+                      description="Camera acquiring and the frame grabber writing its frames "
+                                  "to the stream; write true to start, false to stop.")
         registry.string("streamingerror",
-                        getter=lambda: self.frames.source.stats.error,
-                        description="Why streaming last stopped by itself; empty if it did not.")
-        registry.int("framecount",
-                     getter=lambda: self.frames.source.stats.written,
-                     description="Frames written to the stream since streaming last started.")
-        registry.int("skippedframes",
-                     getter=lambda: self.frames.source.stats.skipped,
-                     description="Frames the camera delivered but the source missed since "
-                                 "streaming last started.")
-        registry.float("peakcap",
-                       getter=lambda: self.guard.cap,
-                       setter=self._set_peak_cap,
-                       validator=_check_positive,
-                       units="ADU",
-                       description="Frame guard: a frame whose brightest pixel is more than this "
-                                   "above the frame median, or that saturates, stops streaming "
-                                   "with EM gain at minimum and the shutter closed; raising EM "
-                                   "gain while streaming is refused if it would pass it. Every "
-                                   "connect restores limits.peak_cap.")
-        registry.float("framepeak",
-                       getter=self._frame_peak,
-                       units="ADU",
-                       description="Brightest pixel above the median of the last frame the "
-                                   "frame guard checked.")
+                        getter=lambda: self.grabber.error,
+                        description="Why the grabber last stopped by itself; empty if it did "
+                                    "not.")
         registry.bool("isacquiring",
                       getter=lambda: _required(self.camera.is_acquiring(), "whether it acquires"),
                       description="Camera acquisition in progress.")
@@ -633,16 +546,40 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         if stream:
             self._start_streaming()
         else:
-            self.frames.stop()
+            self._stop_streaming()
 
     def _start_streaming(self) -> None:
         _confirm(self._connected(), "stream: the daemon is not connected to it")
         self._refuse_while_warming("stream")
-        self.frames.start(self._frame_shape(), self._stream_keywords())
+        camera = self.camera
+        if camera.is_serial_only() is not True:
+            raise RuntimeError("camera is not in serial-only mode, so the SDK would take the "
+                               "grabber's frames; reconnect, see the daemon log")
+        port = edt_port(camera.unit, camera.channel)
+        check_pixel_depth(_required(camera.get_readout_pixel_depth(), "its pixel depth"))
+        _confirm(self._stop_acquisition(), "stop its earlier acquisition")
+        self.grabber.start(self._grabber_shape(), port)
+        if not camera.start():
+            self._stop_grabber_quietly()
+            raise RuntimeError("camera did not start acquiring; see the daemon log")
+        # A grabber that died before the camera started missed its chance to stop it
+        if not self.grabber.running:
+            self._stop_acquisition()
+            raise RuntimeError(f"grabber stopped: {self.grabber.error}")
+        self.logger.info("Streaming")
 
-    def _set_frame_source(self, name: str) -> None:
-        with self._streaming_paused():
-            self.frames.source_name = SourceName(name.lower())
+    def _stop_streaming(self) -> None:
+        """Stop the camera's readout, which ends EM multiplication at once, then the grabber."""
+        stopped = not self._connected() or self._stop_acquisition()
+        self.grabber.stop()
+        _confirm(stopped, "stop acquiring")
+        self.logger.info("Streaming stopped")
+
+    def _grabber_failed(self) -> None:
+        # Called on the grabber's watcher thread; the camera would otherwise read out with
+        # nobody taking its frames
+        if self._connected() and not self._stop_acquisition():
+            self.logger.error("Could not stop the acquisition after the grabber exited")
 
     @contextmanager
     def _streaming_paused(self) -> Iterator[None]:
@@ -650,39 +587,21 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
         If the body raises, streaming stays stopped and the error reaches the client.
         """
-        was_streaming = self.frames.streaming
-        self.frames.stop()
+        was_streaming = self.grabber.running
+        if was_streaming:
+            self._stop_streaming()
         yield
         if was_streaming:
             self._start_streaming()
 
     def _apply(self, setter: Callable[..., bool], *args: Any, action: str) -> None:
-        """Apply a camera setting with streaming paused, then update the stream."""
+        """Apply a setting the camera refuses during an acquisition, with streaming paused."""
         with self._streaming_paused():
             _confirm(setter(*args), action)
-            self._refresh_stream()
 
     def _set_em_gain(self, gain: int) -> None:
         self._refuse_while_warming("change EM gain")
-        if self.frames.streaming:
-            current = _required(self.camera.get_em_gain(), "its EM gain")
-            if reason := self.guard.check_gain_step(current, gain):
-                raise RuntimeError(reason)
-        self._apply(self.camera.set_em_gain, gain, action=f"accept EM gain {gain}")
-
-    def _set_peak_cap(self, cap: float) -> None:
-        # Above the config's cap is a deliberate step for a light phase, so it stands out
-        guard = self.guard
-        log = self.logger.warning if cap > guard.configured_cap else self.logger.info
-        log("Frame guard peakcap set to %.0f ADU (config %.0f, restored on connect)", cap,
-            guard.configured_cap)
-        guard.cap = cap
-
-    def _frame_peak(self) -> float:
-        peak = self.guard.peak
-        if peak is None:
-            raise RuntimeError("no frame checked yet; start streaming first")
-        return peak
+        _confirm(self.camera.set_em_gain(gain), f"accept EM gain {gain}")
 
     def _register_warmup_keywords(self) -> None:
         registry = self.keyword_registry
@@ -698,7 +617,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _start_warmup(self) -> None:
         _confirm(self._connected(), "warm up: the daemon is not connected to it")
-        self.frames.stop()
+        if self.grabber.running:
+            self._stop_streaming()
         self.warmup.start()
 
     def _refuse_while_warming(self, action: str) -> None:
@@ -718,10 +638,12 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self.warmup.reset()
         # Guards changed by keyword last only until the next connect
         self.camera.em_gain_requires_cold = self._configured_cold_guard
-        self.guard.reset()
         # The driver logs the camera it connected to
         self.camera.connect()
-        self._refresh_stream()
+        # Leave the images to the grabber; without this the SDK would take them itself
+        if self._connected() and not self.camera.set_serial_only():
+            self.logger.error("Camera not in serial-only mode; streaming is refused until a "
+                              "reconnect sets it")
 
     def _safe(self) -> None:
         # Refuse rather than report success: a camera the daemon cannot reach may be unsafe
@@ -729,36 +651,30 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         _raise_if_failed("safe", self._make_safe())
 
     def _make_safe(self) -> list[str]:
-        """Stop streaming, bring EM gain to its minimum, close the shutter, stop acquiring.
+        """Stop acquiring and the grabber, bring EM gain to its minimum, close the shutter.
 
         Every step runs even when an earlier one fails; returns the failed steps.
         """
         if not self._connected():
             return []
         steps: tuple[tuple[str, Callable[[], bool]], ...] = (
-            ("stop streaming", self._stop_streaming_quietly),
+            ("stop the acquisition", self._stop_acquisition),
+            ("stop the grabber", self._stop_grabber_quietly),
             ("bring EM gain to its minimum", self._em_gain_to_minimum),
             ("close the shutter", lambda: self.camera.set_shutter_mode(ShutterMode.CLOSE)),
-            ("stop the acquisition", self._stop_acquisition),
         )
         failures = [f"could not {action}" for action, step in steps if not step()]
         for failure in failures:
             self.logger.error("Safe state: %s", failure)
         return failures
 
-    def _stop_streaming_quietly(self) -> bool:
+    def _stop_grabber_quietly(self) -> bool:
         try:
-            self.frames.stop()
+            self.grabber.stop()
         except RuntimeError as error:
-            self.logger.error("Could not stop streaming: %s", error)
+            self.logger.error("Could not stop the grabber: %s", error)
             return False
         return True
-
-    def _go_dark(self) -> bool:
-        """Bring EM gain to minimum and close the shutter; False if either step failed."""
-        gain_ok = self._em_gain_to_minimum()
-        shutter_ok = self.camera.set_shutter_mode(ShutterMode.CLOSE)
-        return gain_ok and shutter_ok
 
     def _em_gain_to_minimum(self) -> bool:
         camera = self.camera

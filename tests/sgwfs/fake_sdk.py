@@ -3,17 +3,16 @@
 """Fake libnuvu for the Nuvu daemon and status.py tests.
 
 Covers every SDK call they make, records them in order, and models the state that matters
-for safety: cold or warm detector, EM gain, shutter, acquisition, a light spot, and a camera
-that is powered off.
+for safety: cold or warm detector, EM gain, shutter, acquisition, serial-only mode for the
+frame grabber, and a camera that is powered off.
 """
 from __future__ import annotations
 
-import ctypes
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-import numpy as np
 from nuvu import NuvuCamera
+from nuvu.sdk import CameraLinkMode, GrabberUse
 
 NC_SUCCESS = 0
 NC_GENERIC_ERROR = 1
@@ -22,8 +21,7 @@ NC_ERROR_GRAB_TIMEOUT = 214
 CALIBRATED_EM_GAIN_FEATURE = 12
 SHUTTER_CLOSE = 2
 FRAME_SHAPE = (128, 128)
-BIAS_ADU = 5800
-READ_NOISE_ADU = 10.5
+BYTES_PER_PIXEL = 2
 # connect() selects readout mode 1, which also sets the read timeout
 CONNECT_SETTERS = ("ncCamSetReadoutMode", "ncCamSetTimeout")
 
@@ -46,12 +44,11 @@ class FakeSdk:
             "cold": cold, "em_gain": 1, "acquiring": 0, "shutter": 3,
             "temps": [-60.0 if cold else 22.0, 31.0, 33.0, 41.0, 24.0],
             "target": -60.0 if cold else 20.0, "safe": -60.0, "warms_to": 20.0,
-            "exposure": 0.0, "timeout": 1001, "frames_left": 0, "spot_adu": 0,
-            "readout_mode": 1, "waiting": 0.0, "trigger": (0, 1), "binning": (1, 1),
-            "analog_gain": 1, "analog_offset": 0,
+            "exposure": 0.0, "timeout": 1001, "grabber_use": GrabberUse.SERIAL_AND_IMAGES,
+            "readout_mode": 1, "pixel_depth": 16, "waiting": 0.0, "trigger": (0, 1),
+            "binning": (1, 1), "analog_gain": 1, "analog_offset": 0,
         }
-        self._rng = np.random.default_rng(0)
-        self._frame = np.zeros(FRAME_SHAPE, dtype=np.uint16)
+        self.serial_only_refused = False
 
     def __getattr__(self, name: str) -> Any:
         method = getattr(type(self), "_" + name, None)
@@ -133,6 +130,40 @@ class FakeSdk:
         _set(height, FRAME_SHAPE[0] // self.state["binning"][1])
         return NC_SUCCESS
 
+    def _ncCamGetFrameGrabberBufferSize(self, cam, width, height):
+        _set(width, BYTES_PER_PIXEL * FRAME_SHAPE[1] // self.state["binning"][0])
+        _set(height, FRAME_SHAPE[0] // self.state["binning"][1])
+        return NC_SUCCESS
+
+    def _ncCamGetFrameGrabberDataRegion(self, cam, offset_x, offset_y, width, height):
+        _set(offset_x, 0)
+        _set(offset_y, 0)
+        _set(width, FRAME_SHAPE[1] // self.state["binning"][0])
+        _set(height, FRAME_SHAPE[0] // self.state["binning"][1])
+        return NC_SUCCESS
+
+    def _ncCamSetSpecialMode(self, cam, grabber_use, arguments):
+        if self.serial_only_refused and grabber_use == GrabberUse.SERIAL_ONLY:
+            return NC_GENERIC_ERROR
+        self.state["grabber_use"] = grabber_use
+        return NC_SUCCESS
+
+    def _ncCamGetSpecialMode(self, cam, grabber_use, arguments):
+        _set(grabber_use, self.state["grabber_use"])
+        return NC_SUCCESS
+
+    def _ncCamGetControllerPixelDepth(self, cam, bits):
+        _set(bits, self.state["pixel_depth"])
+        return NC_SUCCESS
+
+    def _ncCamGetControllerReadoutTaps(self, cam, taps):
+        _set(taps, 1)
+        return NC_SUCCESS
+
+    def _ncCamGetControllerCameraLinkMode(self, cam, camera_link_mode):
+        _set(camera_link_mode, CameraLinkMode.BASE)
+        return NC_SUCCESS
+
     def _ncCamGetBinningMode(self, cam, bin_x, bin_y):
         _set(bin_x, self.state["binning"][0])
         _set(bin_y, self.state["binning"][1])
@@ -193,24 +224,7 @@ class FakeSdk:
 
     # acquisition
     def _ncCamStart(self, cam, nbr):
-        self.state.update(acquiring=1, frames_left=nbr or -1)
-        return NC_SUCCESS
-
-    def _ncCamReadChronological(self, cam, image_ref, skipped_ref):
-        if not self.state["acquiring"] or self.state["frames_left"] == 0:
-            return NC_GENERIC_ERROR
-        if self.state["timeout"] < self.state["exposure"]:
-            return NC_ERROR_GRAB_TIMEOUT
-        self.state["frames_left"] -= 1
-        if self.state["frames_left"] == 0:
-            self.state["acquiring"] = 0
-        noise = self._rng.normal(BIAS_ADU, READ_NOISE_ADU, FRAME_SHAPE)
-        self._frame[:] = np.clip(np.rint(noise), 0, 65535)
-        # a light leak or hot spot in the middle of the frame
-        self._frame[64, 64] += self.state["spot_adu"]
-        # point the caller's image pointer at the frame buffer
-        ctypes.pointer(image_ref._obj)[0] = self._frame.ctypes.data_as(  # pylint: disable=W0212
-            ctypes.POINTER(ctypes.c_uint16))
+        self.state["acquiring"] = 1
         return NC_SUCCESS
 
     def _ncCamFlushReadQueues(self, cam):
@@ -348,6 +362,6 @@ def make_factory(fake: FakeSdk) -> Any:
 
     def factory(_logfile: Path) -> NuvuCamera:
         camera = NuvuCamera(log=False)
-        camera._lib = fake  # pylint: disable=protected-access
+        camera._lib = cast(Any, fake)  # pylint: disable=protected-access
         return camera
     return factory

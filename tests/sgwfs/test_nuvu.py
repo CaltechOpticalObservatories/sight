@@ -220,12 +220,11 @@ def test_target_temp_floor_from_config(make_daemon: Callable[[dict[str, Any]], A
 
 @pytest.mark.parametrize("limits, match", [
     ({"min_target_temp": "cold"}, "limits.min_target_temp must be a number"),
-    ({"peak_cap": 0}, "limits.peak_cap must be above zero"),
 ])
 def test_bad_limits_stop_start(make_daemon: Callable[[dict[str, Any]], Any],
                                nuvu_config: dict[str, Any], limits: dict[str, Any],
                                match: str) -> None:
-    """A limit that is not a number, or a cap that is not positive, stops the daemon at start."""
+    """A limit that is not a number stops the daemon at start."""
     nuvu_config["limits"] = limits
     with pytest.raises((TypeError, ValueError), match=match):
         make_daemon(nuvu_config).on_start()
@@ -348,7 +347,7 @@ def test_warmup_refused(started: Started, make_daemon: Callable[[dict[str, Any]]
     assert "not connected" in reply["error"]
 
 
-@pytest.mark.usefixtures("milk_library", "fast_warmup")
+@pytest.mark.usefixtures("fast_warmup")
 def test_warmup_stops_streaming(started: Started) -> None:
     """Starting a warm-up stops streaming first."""
     _, kws = started

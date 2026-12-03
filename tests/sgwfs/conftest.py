@@ -1,4 +1,4 @@
-"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to the bring-up harness's fake SDK.
+"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to a fake SDK and a fake edttake.
 
 Streams go to a temporary MILK_SHM_DIR. The stream tests use libImageStreamIO at
 IMAGESTREAMIO_LIBRARY or the MILK install path, and skip where it is not installed (CI).
@@ -9,12 +9,16 @@ import importlib.machinery
 import importlib.util
 import os
 import pathlib
+import stat
+import sys
 from collections.abc import Callable, Iterator
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from fake_sdk import FakeSdk
+from fake_edttake import LIBRARY_ENV as FAKE_LIBRARY_ENV
+from fake_edttake import LOG_ENV, SHAPE_ENV, shape_text
+from fake_sdk import FRAME_SHAPE, FakeSdk
 from keyword_client import Started, keywords
 from libby.keyword_registry import KeywordRegistry
 from nuvu import nuvu_camera  # pylint: disable=no-name-in-module
@@ -22,8 +26,10 @@ from nuvu import nuvu_camera  # pylint: disable=no-name-in-module
 # isort: split
 from image_stream import DEFAULT_LIBRARY, load_library
 
-DAEMON_DIR = pathlib.Path(__file__).resolve().parents[2] / "daemons" / "sgwfs"
+TEST_DIR = pathlib.Path(__file__).resolve().parent
+DAEMON_DIR = TEST_DIR.parents[1] / "daemons" / "sgwfs"
 LIBRARY_ENV = "IMAGESTREAMIO_LIBRARY"
+EXECUTABLE_MODE = stat.S_IRWXU
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -75,7 +81,32 @@ def fake_sdk(monkeypatch: pytest.MonkeyPatch) -> FakeSdk:
 
 
 @pytest.fixture
-def nuvu_config(milk_library_path: str, request: pytest.FixtureRequest) -> dict[str, Any]:
+def grabber_log(tmp_path: pathlib.Path, milk_library_path: str,
+                monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
+    """The fake edttake's log, with it set to make streams of the fake camera's size."""
+    log = tmp_path / "edttake.log"
+    log.touch()
+    monkeypatch.setenv(LOG_ENV, str(log))
+    monkeypatch.setenv(FAKE_LIBRARY_ENV, milk_library_path)
+    monkeypatch.setenv(SHAPE_ENV, shape_text(FRAME_SHAPE))
+    return log
+
+
+@pytest.fixture
+def fake_edttake(tmp_path: pathlib.Path,
+                 grabber_log: pathlib.Path  # pylint: disable=unused-argument
+                 ) -> pathlib.Path:
+    """An executable that runs fake_edttake.py with this interpreter, as edttake is run."""
+    script = tmp_path / "edttake"
+    script.write_text(f"#!/bin/sh\nPYTHONPATH={DAEMON_DIR}:{TEST_DIR} exec {sys.executable} "
+                      f"{TEST_DIR / 'fake_edttake.py'} \"$@\"\n", encoding="utf-8")
+    script.chmod(EXECUTABLE_MODE)
+    return script
+
+
+@pytest.fixture
+def nuvu_config(milk_library_path: str, fake_edttake: pathlib.Path,
+                request: pytest.FixtureRequest) -> dict[str, Any]:
     """A daemon config like config/sgwfs/sgwfs_nuvu.yaml, with a stream of the test's own."""
     return {
         "peer_id": "nuvu",
@@ -84,8 +115,8 @@ def nuvu_config(milk_library_path: str, request: pytest.FixtureRequest) -> dict[
             "camera": {"serial_number": "SN06283454", "unit": 0, "channel": 0},
             "em_gain": {"limit": 1000, "requires_cold": True, "max_ccd_temp": -30.0},
         },
-        "frames": {"library": milk_library_path,
-                   "stream": f"t{abs(hash(request.node.name)) % 10**9}"},
+        "grabber": {"executable": str(fake_edttake), "library": milk_library_path,
+                    "stream": f"t{abs(hash(request.node.name)) % 10**9}"},
     }
 
 
@@ -113,8 +144,9 @@ def make_daemon(nuvu_daemon: ModuleType,
 
 @pytest.fixture
 def started(make_daemon: Callable[[dict[str, Any]], Any],
-            nuvu_config: dict[str, Any]) -> Started:
-    """A started daemon and its keywords by name."""
+            nuvu_config: dict[str, Any]) -> Iterator[Started]:
+    """A started daemon and its keywords by name; its grabber is stopped afterwards."""
     daemon = make_daemon(nuvu_config)
     daemon.on_start()
-    return daemon, keywords(daemon)
+    yield daemon, keywords(daemon)
+    daemon.grabber.stop()

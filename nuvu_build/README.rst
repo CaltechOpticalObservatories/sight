@@ -30,8 +30,10 @@ in order.
 
 Each layer depends on the one below it::
 
-     Daemon          |  sgwfs/nuvu: libby keywords, frames to the nuvu_frame stream
-     Python driver   |  nuvu package in /opt/sight/venv (imports libnuvu before numpy)
+     Daemon          |  sgwfs/nuvu: libby keywords; starts and stops the frame grabber
+     Frame grabber   |  hwacq-edttake: EDT frames to the nuvu_frame stream (sole writer)
+     Python driver   |  nuvu package in /opt/sight/venv (imports libnuvu before numpy);
+                     |  the SDK in serial-only mode, so it controls but never grabs
      Nuvu SDK        |  /opt/NuvuCameras: libnuvu 4.12.0, EDT plugin nc_grab_edt 3.2.0
      EDT driver      |  EDT PDV 6.2.1, kernel module patched for PREEMPT_RT
      Kernel          |  7.0.0-38-realtime, held
@@ -59,8 +61,8 @@ This folder (``nuvu_build/`` in the sight repository) is deployed to
    * - ``NuPixel.rst``
      - Running Nuvu's NuPixel GUI over ``ssh -X``
 
-Not in the repository: the SDK tarball (vendor file), the compiled tools, and the
-``logs/`` that ``run.sh`` creates. ``status.py`` is tested with the daemon, on a fake SDK,
+Not in the repository: the SDK tarball (vendor file), the compiled tools, the frame grabber
+(section 5) and the ``logs/`` that ``run.sh`` creates. ``status.py`` is tested with the daemon, on a fake SDK,
 in ``tests/sgwfs``.
 
 .. warning::
@@ -282,6 +284,23 @@ Build the tools on the RTC:
      - Stresses the EDT driver on all three channels and checks the kernel log
        for BUG or WARNING; uses ``edt_event_fix``
 
+Frame grabber
+-------------
+
+The daemon runs SCExAO's ``hwacq-edttake`` as the only writer of the ``nuvu_frame``
+stream. Its source is private: build it from a local checkout on the RTC and never copy it
+into this repository. Its ``interfaces/edt/install.sh`` builds it against the MILK the
+daemon uses, which has no CUDA, so the stream is on the CPU:
+
+.. code-block:: bash
+
+   cd <checkout>/interfaces/edt
+   SCEXAO_HW=<checkout> MILK_ROOT=~/new_cacao/milk MILK_INSTALLDIR=/usr/local/milk ./install.sh
+   sudo install -m 755 <checkout>/bin/hwacq-edttake /usr/local/bin/
+
+The unit runs with ``ProtectHome``, so the executable must be outside ``/home``;
+``grabber.executable`` in ``sgwfs_nuvu.yaml`` names it.
+
 ----
 
 6. NuPixel (optional)
@@ -329,6 +348,8 @@ Run with the camera off.
      - "Found 0 camera(s)" in about 10 s, no hang
    * - ``./run.sh status.py``
      - "no camera found", exit 1, no traceback
+   * - ``ldd /usr/local/bin/hwacq-edttake | grep ImageStreamIO``
+     - ``/usr/local/milk/lib/libImageStreamIO.so``
    * - ``head -2`` of the newest ``~/.nuvu/Logs/nc_driver/ncLogFile_*``
      - ``NUVU CAMERAS SDK 4.12.0 LOG`` and ``--- EPISODE 1 ---`` (missing
        numbers mean ``libnuvu`` was loaded after ``libstdc++``)

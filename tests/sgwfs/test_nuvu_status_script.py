@@ -33,6 +33,11 @@ def test_status_is_read_only(status: ModuleType, tmp_path: Path) -> None:
     assert report["identity"]["serial"] == "SN06283454"
     assert report["safe_shutdown_c"] == -60.0
     assert report["temperatures_c"]["ccd"] == 22.0
+    assert report["grabber_buffer_bytes_lines"] == [256, 128]
+    assert report["grabber_data_region"] == [0, 0, 128, 128]
+    assert report["readout_pixel_depth_bits"] == 16
+    assert report["readout_taps"] == 1
+    assert report["camera_link_mode"] == "base"
 
 
 @pytest.mark.parametrize("cameras, open_fails", [(0, False), (1, True)])
