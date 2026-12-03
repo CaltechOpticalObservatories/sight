@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from fake_sdk import FakeSdk
+from fake_sdk import SHUTTER_CLOSE, FakeSdk
 from image_stream import CPU, ImageStream, read_metadata
 from keyword_client import Started, get, keywords, put, wait_for
 from libby.keyword import Keyword
@@ -20,7 +20,6 @@ from nuvu_frames import KEYWORD_SLOTS, SATURATED, FrameGuard
 
 FULL_FRAME = (128, 128)
 FRAMES = 5
-SHUTTER_CLOSE = 2
 BIAS_ADU = 3600
 uses_library = pytest.mark.usefixtures("milk_library")
 

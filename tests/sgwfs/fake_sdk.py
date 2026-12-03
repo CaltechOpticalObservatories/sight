@@ -1,10 +1,10 @@
 # The fake methods mirror the C signatures and take ctypes refs, so they stay untyped
 # mypy: disable-error-code="no-untyped-def, no-untyped-call"
-"""Extended copy of the driver's FakeLib for rehearsing the bring-up scripts.
+"""Fake libnuvu for the Nuvu daemon and status.py tests.
 
-Covers every SDK call the scripts make, records them in order, and models the state
-that matters for safety: cold or warm detector, EM gain, shutter, acquisition, and a
-camera that is powered off.
+Covers every SDK call they make, records them in order, and models the state that matters
+for safety: cold or warm detector, EM gain, shutter, acquisition, a light spot, and a camera
+that is powered off.
 """
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-
 from nuvu import NuvuCamera
 
 NC_SUCCESS = 0

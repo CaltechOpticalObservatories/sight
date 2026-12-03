@@ -124,6 +124,6 @@ Shared Rules
 * **Unknowns.** Anything not yet confirmed is marked **TBD** in bold.
 
 Known deviations: ``nuvu_build`` predates this framework. It deploys to
-``~hespy/nuvu_build``, its tests run on the workstation, its logs go to
-``~/sight-dev/daily_log/rtc/logs/``, and it has no ``tools/check.sh`` or ``pyproject.toml``
-yet.
+``~hespy/nuvu_build`` and has no ``tools/check.sh``; the camera is tested through its
+daemon, ``sgwfs/nuvu``, whose tests (with ``status.py``'s) are in ``tests/sgwfs`` and run in
+CI, and its records go to ``~/sight-dev/daily_log/rtc/nuvu/``.

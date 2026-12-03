@@ -75,8 +75,9 @@ Safety rules (read before connecting)
    the target to -60 °C (about 13 °C/min). Keep each powered session under about 4
    minutes, and read the CCD temperature before power-off.
 4. **Never let the detector warm up on its own from below -60 °C.** If it ever gets that
-   cold, close NuPixel and run ``~/nuvu_build/run.sh warm_and_close.py`` before powering off
-   (NuPixel's own warm-up has not been tried on this system). An emergency power-off is
+   cold, close NuPixel, start the daemon (``sight start sgwfs_nuvu``) and warm it with
+   ``libby modify sgwfs.nuvu.warmup 1`` until ``warmupstatus`` says ready, before powering
+   off (NuPixel's own warm-up has not been tried on this system). An emergency power-off is
    allowed; then keep it off at least 5 minutes.
 5. **Electronics heat fast** (FPGA about +10 °C in 70 s on the first sessions), another
    reason for short sessions.

@@ -6,11 +6,10 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from fake_sdk import FakeSdk
+from fake_sdk import SHUTTER_CLOSE, FakeSdk
 from keyword_client import Started, get, keywords, put, wait_for
 from libby.keyword import Keyword
 
-SHUTTER_CLOSE = 2
 FAST_POLL_S = 0.01
 STILL_COLD_C = -70.0
 NOW_SAFE_C = -55.0
