@@ -39,7 +39,7 @@ and FSM daemons are not yet.
 | Daemon | Driver | Hardware | Instances |
 | --- | --- | --- | --- |
 | `sgpower/wti_pdu` | `pdu.wti_nps` | WTI NPS network power switch, over SSH | `sgpower_nps1` (rack) |
-| `sgwfs/nuvu` | `nuvu` | Nuvu HNü 128 EMCCD on the EDT VisionLink F1; frames to the ImageStreamIO stream `nuvu_frame` | `sgwfs_nuvu` (LGS WFS) |
+| `sgwfs/nuvu` | `nuvu` | Nuvu HNü 128 EMCCD on the EDT VisionLink F1; runs the `edttake` frame grabber, which writes the ImageStreamIO stream `nuvu_frame` | `sgwfs_nuvu` (LGS WFS) |
 
 On a host, each daemon runs as a systemd service, managed with the `sight`
 command (`sight deploy`, `status`, `logs`, `doctor`, ...) from

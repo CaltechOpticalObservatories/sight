@@ -7,7 +7,8 @@ Nuvu HNü 128: SDK Build on the SIGHT RTC
 :Hardware: Nuvu HNü 128 EMCCD camera, SN06283454, CCD60 128x128
 :Interface: EDT VisionLink F1 framegrabber, unit 0, Camera Link channel 0
 :SDK: Nuvu SDK 4.12.0, Ubuntu 22.04 build (``NuPixel``), installed by hand
-:Driver: ``nuvu`` (``github.com/COO-Utilities/nuvu``); commit in ``venv/DRIVER_VERSION``
+:Driver: ``nuvu`` (``github.com/COO-Utilities/nuvu``), the sight submodule ``src/sight/driver/nuvu``
+:Daemon: ``sgwfs/nuvu`` (instance ``sgwfs_nuvu``), the way the camera is run and tested
 :Reference build: 2026-11-03, ``hesperus``, kernel ``7.0.0-38-realtime``
 :Testing: :doc:`nuvu_testing` (``nuvu_build/testing.rst``)
 
@@ -29,7 +30,10 @@ in order.
 
 Each layer depends on the one below it::
 
-     Python driver   |  nuvu package in ~/nuvu_build/venv (imports libnuvu before numpy)
+     Daemon          |  sgwfs/nuvu: libby keywords; starts and stops the frame grabber
+     Frame grabber   |  hwacq-edttake: EDT frames to the nuvu_frame stream (sole writer)
+     Python driver   |  nuvu package in /opt/sight/venv (imports libnuvu before numpy);
+                     |  the SDK in serial-only mode, so it controls but never grabs
      Nuvu SDK        |  /opt/NuvuCameras: libnuvu 4.12.0, EDT plugin nc_grab_edt 3.2.0
      EDT driver      |  EDT PDV 6.2.1, kernel module patched for PREEMPT_RT
      Kernel          |  7.0.0-38-realtime, held
@@ -47,19 +51,19 @@ This folder (``nuvu_build/`` in the sight repository) is deployed to
      - EDT kernel module patch for the real-time kernel (section 2)
    * - ``install_nuvu_sdk.sh``, ``uninstall_nuvu_sdk.sh``
      - Install the SDK into ``/opt/NuvuCameras``, and remove it again (section 3)
-   * - ``run.sh``, ``scripts/``
-     - Launcher and bring-up scripts used by the tests (``testing.rst``)
+   * - ``run.sh``, ``scripts/status.py``
+     - Read-only camera check with the sight environment, for installation checks while
+       the daemon is stopped (section 7)
    * - ``tools/``
      - EDT-level test programs: C sources and the stress script (section 5)
-   * - ``tests/``
-     - Rehearsal tests for the scripts against a fake SDK, run on the workstation
    * - ``testing.rst``
      - Test procedures: safety rules, sessions, phases, known issues
    * - ``NuPixel.rst``
      - Running Nuvu's NuPixel GUI over ``ssh -X``
 
-Not in the repository: the SDK tarball (vendor file), ``venv/``, the compiled
-tools, and the ``logs/`` and ``frames/`` the scripts create.
+Not in the repository: the SDK tarball (vendor file), the compiled tools, the frame grabber
+(section 5) and the ``logs/`` that ``run.sh`` creates. ``status.py`` is tested with the daemon, on a fake SDK,
+in ``tests/sgwfs``.
 
 .. warning::
    Light combined with EM gain can permanently damage the detector, and the
@@ -217,31 +221,11 @@ Facts that matter
 4. Python Driver
 ================
 
-The bring-up scripts run from their own environment in ``~/nuvu_build/venv``,
-so the shared ``/opt/rtc_python`` environment (:ref:`section-python`) is not
-changed. The driver comes from the nuvu repository
-(``github.com/COO-Utilities/nuvu``); installing it also installs numpy and
-``hardware_device_base`` (tag ``v1.0.1``) from GitHub.
-
-On the workstation, ship a commit of the driver to the RTC:
-
-.. code-block:: bash
-
-   cd nuvu                                               # the nuvu repository
-   git archive <commit> python | ssh sight-rtc 'mkdir -p /tmp/nuvu_src && tar -x -C /tmp/nuvu_src'
-
-On the RTC:
-
-.. code-block:: bash
-
-   cd ~/nuvu_build
-   python3 -m venv venv                                  # system Python 3.14
-   venv/bin/pip install /tmp/nuvu_src/python
-   echo "<branch> <commit> (<date>)" > venv/DRIVER_VERSION
-   rm -rf /tmp/nuvu_src
-
-To update the driver later, use the same commands with
-``pip install --force-reinstall --no-deps``.
+The driver is the sight submodule ``src/sight/driver/nuvu``. ``systemd/install.sh``
+installs it, with the rest of sight, into ``/opt/sight/venv`` from the checkout in
+``/opt/sight/app`` (see :doc:`operations/index`); the daemon and ``run.sh`` use that
+environment. A driver update is a submodule bump in the sight repository, then
+``sight update`` on the RTC.
 
 .. caution::
    In any program that uses the driver, import ``nuvu`` before numpy or anything
@@ -253,8 +237,8 @@ Verify
 
 .. code-block:: bash
 
-   cat ~/nuvu_build/venv/DRIVER_VERSION
-   ~/nuvu_build/venv/bin/python -c "
+   git -C /opt/sight/app/src/sight/driver/nuvu log -1 --oneline
+   /opt/sight/venv/bin/python3 -c "
    import nuvu, numpy
    print(any('libnuvu.so' in line for line in open('/proc/self/maps')))"   # True
 
@@ -265,17 +249,12 @@ Verify
 5. Deploy and Build the Tools
 =============================
 
-From the sight repository root on the workstation, with the nuvu repository
-checked out next to it, run the rehearsal tests, then copy the folder to the
-RTC. The exclusions keep the RTC-only items and the tests:
+From the sight repository root on the workstation, copy the folder to the RTC.
+The exclusions keep the RTC-only items:
 
 .. code-block:: bash
 
-   cd nuvu_build
-   PYTHONPATH=../../nuvu/python python3 -m pytest -q tests
-   cd ..
-   rsync -a --exclude tests/ --exclude venv/ --exclude logs/ --exclude frames/ \
-       --exclude 'NuvuSW_*.tar.gz' nuvu_build/ sight-rtc:nuvu_build/
+   rsync -a --exclude logs/ --exclude 'NuvuSW_*.tar.gz' nuvu_build/ sight-rtc:nuvu_build/
 
 Build the tools on the RTC:
 
@@ -304,6 +283,23 @@ Build the tools on the RTC:
    * - ``stress_events.sh [ITERATIONS]``
      - Stresses the EDT driver on all three channels and checks the kernel log
        for BUG or WARNING; uses ``edt_event_fix``
+
+Frame grabber
+-------------
+
+The daemon runs SCExAO's ``hwacq-edttake`` as the only writer of the ``nuvu_frame``
+stream. Its source is private: build it from a local checkout on the RTC and never copy it
+into this repository. Its ``interfaces/edt/install.sh`` builds it against the MILK the
+daemon uses, which has no CUDA, so the stream is on the CPU:
+
+.. code-block:: bash
+
+   cd <checkout>/interfaces/edt
+   SCEXAO_HW=<checkout> MILK_ROOT=~/new_cacao/milk MILK_INSTALLDIR=/usr/local/milk ./install.sh
+   sudo install -m 755 <checkout>/bin/hwacq-edttake /usr/local/bin/
+
+The unit runs with ``ProtectHome``, so the executable must be outside ``/home``;
+``grabber.executable`` in ``sgwfs_nuvu.yaml`` names it.
 
 ----
 
@@ -350,15 +346,18 @@ Run with the camera off.
      - channels 0 and 2 silent; channel 1 noise
    * - ``~/nuvu_build/tools/cameras_enumeration``
      - "Found 0 camera(s)" in about 10 s, no hang
-   * - ``./run.sh status.py --unit 0 --channel 0``
+   * - ``./run.sh status.py``
      - "no camera found", exit 1, no traceback
+   * - ``ldd /usr/local/bin/hwacq-edttake | grep ImageStreamIO``
+     - ``/usr/local/milk/lib/libImageStreamIO.so``
    * - ``head -2`` of the newest ``~/.nuvu/Logs/nc_driver/ncLogFile_*``
      - ``NUVU CAMERAS SDK 4.12.0 LOG`` and ``--- EPISODE 1 ---`` (missing
        numbers mean ``libnuvu`` was loaded after ``libstdc++``)
    * - ``journalctl -k -b | grep -E 'BUG|WARNING'``
      - nothing
 
-The first powered steps are Phases 2 to 4 in ``testing.rst``.
+Phase 1b in ``testing.rst`` then runs the daemon with the camera off, before the first
+powered steps.
 
 ----
 
@@ -367,8 +366,8 @@ The first powered steps are Phases 2 to 4 in ``testing.rst``.
 
 .. code-block:: bash
 
+   sight stop sgwfs_nuvu                       # the daemon has the SDK loaded
    sudo ~/nuvu_build/uninstall_nuvu_sdk.sh    # refuses while a process has the SDK loaded
-   rm -rf ~/nuvu_build/venv
 
 This removes ``/opt/NuvuCameras``, ``/etc/ld.so.conf.d/nuvu.conf`` and the
 ``nuvu-cameras`` group. The EDT patch stays; roll it back as in
@@ -386,5 +385,5 @@ This removes ``/opt/NuvuCameras``, ``/etc/ld.so.conf.d/nuvu.conf`` and the
 * **EDT updates** drop the patch (section 2).
 * **SDK updates.** A new SDK needs new pinned hashes in ``install_nuvu_sdk.sh``
   and a full rerun of the camera-off checks and the test phases.
-* **Driver updates** happen between test rounds only (section 4); the round then
-  restarts from Phase 0.
+* **Driver and daemon updates** happen between test rounds only (section 4); the
+  round then restarts from Phase 0.

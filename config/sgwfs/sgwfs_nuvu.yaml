@@ -24,10 +24,10 @@ hardware:
 limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
 
-frames:
-  library: /usr/local/milk/lib/libImageStreamIO.so  # MILK without CUDA: this stream is on the CPU
-  stream: nuvu_frame          # created or replaced to match the camera; see streamstatus
-  source: sdk                 # sdk (frames through the SDK, testing) or grabber (C writer)
+grabber:
+  executable: /usr/local/bin/hwacq-edttake  # built from a private checkout (nuvu_build/README.rst)
+  library: /usr/local/milk/lib/libImageStreamIO.so  # reads and removes the stream; never writes it
+  stream: nuvu_frame          # written by edttake only; see streamstatus
 
 logging:
   level: INFO

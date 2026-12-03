@@ -6,11 +6,10 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from fake_sdk import FakeSdk
+from fake_sdk import SHUTTER_CLOSE, FakeSdk
 from keyword_client import Started, get, keywords, put, wait_for
 from libby.keyword import Keyword
 
-SHUTTER_CLOSE = 2
 FAST_POLL_S = 0.01
 STILL_COLD_C = -70.0
 NOW_SAFE_C = -55.0
@@ -219,11 +218,15 @@ def test_target_temp_floor_from_config(make_daemon: Callable[[dict[str, Any]], A
     assert put(kws["targettemp"], -65.0)["ok"]
 
 
-def test_bad_target_temp_floor_stops_start(make_daemon: Callable[[dict[str, Any]], Any],
-                                           nuvu_config: dict[str, Any]) -> None:
-    """A floor that is not a number stops the daemon at start."""
-    nuvu_config["limits"] = {"min_target_temp": "cold"}
-    with pytest.raises(TypeError, match="limits.min_target_temp must be a number"):
+@pytest.mark.parametrize("limits, match", [
+    ({"min_target_temp": "cold"}, "limits.min_target_temp must be a number"),
+])
+def test_bad_limits_stop_start(make_daemon: Callable[[dict[str, Any]], Any],
+                               nuvu_config: dict[str, Any], limits: dict[str, Any],
+                               match: str) -> None:
+    """A limit that is not a number stops the daemon at start."""
+    nuvu_config["limits"] = limits
+    with pytest.raises((TypeError, ValueError), match=match):
         make_daemon(nuvu_config).on_start()
 
 
@@ -344,7 +347,7 @@ def test_warmup_refused(started: Started, make_daemon: Callable[[dict[str, Any]]
     assert "not connected" in reply["error"]
 
 
-@pytest.mark.usefixtures("milk_library", "fast_warmup")
+@pytest.mark.usefixtures("fast_warmup")
 def test_warmup_stops_streaming(started: Started) -> None:
     """Starting a warm-up stops streaming first."""
     _, kws = started
