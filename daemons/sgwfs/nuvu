@@ -558,6 +558,9 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
             self._stop_streaming()
 
     def _start_streaming(self) -> None:
+        # Starting again would restart the camera's readout under a running grabber
+        if self.grabber.running:
+            return
         _confirm(self._connected(), "stream: the daemon is not connected to it")
         self._refuse_while_warming("stream")
         camera = self.camera
@@ -574,7 +577,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         # A grabber that died before the camera started missed its chance to stop it
         if not self.grabber.running:
             self._stop_acquisition()
-            raise RuntimeError(f"grabber stopped: {self.grabber.error}")
+            raise RuntimeError(f"grabber stopped: {self.grabber.failure_reason()}")
         self.logger.info("Streaming")
 
     def _stop_streaming(self) -> None:
@@ -660,17 +663,19 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         _raise_if_failed("safe", self._make_safe())
 
     def _make_safe(self) -> list[str]:
-        """Stop acquiring and the grabber, bring EM gain to its minimum, close the shutter.
+        """Stop acquiring, bring EM gain to its minimum, close the shutter, stop the grabber.
 
-        Every step runs even when an earlier one fails; returns the failed steps.
+        Every step runs even when an earlier one fails; returns the failed steps. The grabber
+        goes last: it may wait out a grab timeout, and a service stop must not run out of time
+        before the camera is safe.
         """
         if not self._connected():
             return []
         steps: tuple[tuple[str, Callable[[], bool]], ...] = (
             ("stop the acquisition", self._stop_acquisition),
-            ("stop the grabber", self._stop_grabber_quietly),
             ("bring EM gain to its minimum", self._em_gain_to_minimum),
             ("close the shutter", lambda: self.camera.set_shutter_mode(ShutterMode.CLOSE)),
+            ("stop the grabber", self._stop_grabber_quietly),
         )
         failures = [f"could not {action}" for action, step in steps if not step()]
         for failure in failures:

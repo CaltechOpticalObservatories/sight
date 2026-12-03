@@ -231,6 +231,13 @@ class Grabber:
         """True while the grabber process runs."""
         return self._run is not None and self._run.process.poll() is None
 
+    def failure_reason(self) -> str:
+        """Return why the grabber stopped by itself, once its watcher has handled that."""
+        run = self._run
+        if run is not None and run.process.poll() is not None:
+            run.watcher.join()
+        return self.error
+
     def start(self, shape: Shape, port: tuple[int, int]) -> None:
         """Start edttake on the EDT board and channel in port, for frames of shape.
 

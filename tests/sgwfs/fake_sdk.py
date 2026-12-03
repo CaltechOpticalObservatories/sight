@@ -49,6 +49,8 @@ class FakeSdk:
             "trigger": (0, 1), "binning": (1, 1), "analog_gain": 1, "analog_offset": 0,
         }
         self.serial_only_refused = False
+        # SDK calls, by name, that return an error
+        self.failing: set[str] = set()
 
     def __getattr__(self, name: str) -> Any:
         method = getattr(type(self), "_" + name, None)
@@ -57,6 +59,8 @@ class FakeSdk:
 
         def call(*args: Any) -> int:
             self.calls.append((name, args))
+            if name in self.failing:
+                return NC_GENERIC_ERROR
             return int(method(self, *args))
         return call
 

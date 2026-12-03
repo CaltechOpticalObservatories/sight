@@ -4,8 +4,10 @@ The tests that look at the stream skip where libImageStreamIO is not installed (
 """
 # pylint: disable=redefined-outer-name
 import ctypes
+import logging
 import os
 import pathlib
+import signal
 from collections.abc import Callable
 from typing import Any
 
@@ -21,12 +23,18 @@ from fake_edttake import (
     STOPPED,
     shape_text,
 )
-from fake_sdk import FRAME_SHAPE, FakeSdk
-from image_stream import SHM_DIR_ENV, stream_filename
+from fake_sdk import FRAME_SHAPE, SHUTTER_CLOSE, FakeSdk
+from image_stream import SHM_DIR_ENV, StreamError, stream_filename
 from keyword_client import Started, get, keywords, put, wait_for
 from nuvu import NC_AUTO_CHANNEL, NC_AUTO_UNIT  # pylint: disable=no-name-in-module
 from nuvu.sdk import GrabberUse
-from nuvu_grabber import GrabberSettings, check_pixel_depth, edt_port, grabber_shape
+from nuvu_grabber import (
+    Grabber,
+    GrabberSettings,
+    check_pixel_depth,
+    edt_port,
+    grabber_shape,
+)
 from stream_maker import INT16, create_stream
 
 HALF_FRAME = (FRAME_SHAPE[0] // 2, FRAME_SHAPE[1] // 2)
@@ -49,6 +57,11 @@ def _wait_ready(log: pathlib.Path, runs: int = 1) -> None:
 
 def _stream_name(daemon: Any) -> str:
     return str(daemon.grabber.stream.name)
+
+
+def _grabber_pid(log: pathlib.Path) -> int:
+    # edttake leads its own session, so its session id is its pid
+    return int(next(line for line in _lines(log) if line.startswith(SESSION)).split()[1])
 
 
 def test_settings() -> None:
@@ -319,6 +332,28 @@ def test_safe_stops_grabber(started: Started, fake_sdk: FakeSdk,
     assert _lines(grabber_log)[-1] == STOPPED
 
 
+def test_camera_is_safe_before_the_grabber_stops(started: Started, fake_sdk: FakeSdk,
+                                                grabber_log: pathlib.Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """A grabber slow to stop cannot hold up EM gain and the shutter, even on a service stop."""
+    daemon, kws = started
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    fake_sdk.state.update(cold=True, em_gain=50, shutter=1)
+    fake_sdk.state["temps"][0] = -60.0
+    when_stopped: list[tuple[int, int, int]] = []
+    stop = daemon.grabber.stop
+
+    def record_then_stop() -> None:
+        state = fake_sdk.state
+        when_stopped.append((state["acquiring"], state["em_gain"], state["shutter"]))
+        stop()
+
+    monkeypatch.setattr(daemon.grabber, "stop", record_then_stop)
+    daemon.on_stop()
+    assert when_stopped[0] == (0, 1, SHUTTER_CLOSE)
+
+
 @pytest.mark.usefixtures("milk_library")
 def test_stop_leaves_stream(started: Started, grabber_log: pathlib.Path,
                             milk_library: ctypes.CDLL) -> None:
@@ -329,3 +364,124 @@ def test_stop_leaves_stream(started: Started, grabber_log: pathlib.Path,
     daemon.on_stop()
     assert get(kws["isstreaming"]) is False
     assert stream_filename(milk_library, _stream_name(daemon)).exists()
+
+
+def test_repeated_start_keeps_one_grabber(started: Started, fake_sdk: FakeSdk,
+                                          grabber_log: pathlib.Path) -> None:
+    """Writing isstreaming true while streaming restarts neither the grabber nor the camera."""
+    _, kws = started
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    assert put(kws["isstreaming"], True)["ok"]
+    assert len(_runs(grabber_log)) == 1
+    assert fake_sdk.names().count("ncCamStart") == 1
+
+
+def test_grabber_start_while_running_is_ignored(fake_edttake: pathlib.Path,
+                                                grabber_log: pathlib.Path,
+                                                milk_library_path: str) -> None:
+    """A second start leaves the running grabber alone."""
+    settings = GrabberSettings(executable=str(fake_edttake), library=milk_library_path,
+                               stream="trepeat")
+    grabber = Grabber(settings, logging.getLogger(__name__), on_failure=lambda: None)
+    try:
+        grabber.start(FRAME_SHAPE, (0, 0))
+        _wait_ready(grabber_log)
+        grabber.start(FRAME_SHAPE, (0, 0))
+        assert grabber.running
+        assert len(_runs(grabber_log)) == 1
+    finally:
+        grabber.stop()
+
+
+def test_grabber_that_cannot_run(make_daemon: Callable[[dict[str, Any]], Any],
+                                 nuvu_config: dict[str, Any], fake_sdk: FakeSdk,
+                                 tmp_path: pathlib.Path) -> None:
+    """An executable the system cannot run refuses streaming before the camera starts."""
+    not_executable = tmp_path / "not_executable"
+    not_executable.touch()
+    nuvu_config["grabber"]["executable"] = str(not_executable)
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    reply = put(keywords(daemon)["isstreaming"], True)
+    assert not reply["ok"]
+    assert "cannot start grabber" in reply["error"]
+    assert fake_sdk.state["acquiring"] == 0
+
+
+@pytest.mark.usefixtures("grabber_log")
+def test_camera_that_does_not_start_stops_the_grabber(started: Started, fake_sdk: FakeSdk,
+                                                      caplog: pytest.LogCaptureFixture) -> None:
+    """If the camera refuses to start, the grabber started for it is stopped again."""
+    _, kws = started
+    caplog.set_level(logging.INFO)
+    fake_sdk.failing.add("ncCamStart")
+    reply = put(kws["isstreaming"], True)
+    assert not reply["ok"]
+    assert "did not start acquiring" in reply["error"]
+    assert get(kws["isstreaming"]) is False
+    assert "Grabber started" in caplog.text
+    assert "Grabber stopped" in caplog.text
+
+
+@pytest.mark.usefixtures("grabber_log")
+def test_grabber_that_dies_before_the_camera_starts(started: Started, fake_sdk: FakeSdk,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """The daemon stops the acquisition its grabber can no longer take, and says why."""
+    daemon, kws = started
+    monkeypatch.setenv(EXIT_ENV, str(FAILURE_CODE))
+    start = daemon.camera.start
+
+    def start_after_grabber_died() -> bool:
+        wait_for(lambda: not daemon.grabber.running, "grabber exit")
+        return bool(start())
+
+    monkeypatch.setattr(daemon.camera, "start", start_after_grabber_died)
+    reply = put(kws["isstreaming"], True)
+    assert not reply["ok"]
+    assert f"grabber stopped: grabber exited by itself with code {FAILURE_CODE}" in reply["error"]
+    assert fake_sdk.state["acquiring"] == 0
+
+
+def test_camera_that_will_not_stop_after_grabber_exit(started: Started, fake_sdk: FakeSdk,
+                                                      grabber_log: pathlib.Path,
+                                                      caplog: pytest.LogCaptureFixture) -> None:
+    """A grabber killed from outside is reported, and so is a camera that will not stop."""
+    _, kws = started
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    fake_sdk.failing.add("ncCamAbort")
+    os.kill(_grabber_pid(grabber_log), signal.SIGTERM)
+    wait_for(lambda: "Could not stop the acquisition" in caplog.text, "failure logged")
+    assert get(kws["streamingerror"]) == f"grabber exited by itself with code {-signal.SIGTERM}"
+
+
+@pytest.mark.usefixtures("grabber_log")
+def test_stream_that_cannot_be_removed_after_grabber_exit(
+        started: Started, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    """A stream the watcher cannot remove is logged rather than lost silently."""
+    _, kws = started
+
+    def refuse(_library: ctypes.CDLL, name: str) -> bool:
+        raise StreamError(f"cannot remove {name}")
+
+    monkeypatch.setattr(nuvu_grabber, "remove_stream", refuse)
+    monkeypatch.setenv(EXIT_ENV, str(FAILURE_CODE))
+    put(kws["isstreaming"], True)
+    wait_for(lambda: "not removed:" in caplog.text, "removal failure logged")
+
+
+@pytest.mark.usefixtures("milk_library")
+def test_stream_file_too_short(started: Started, grabber_log: pathlib.Path,
+                               milk_library: ctypes.CDLL) -> None:
+    """A file too short to be a stream is reported and replaced, never reused."""
+    daemon, kws = started
+    stream_filename(milk_library, _stream_name(daemon)).write_bytes(b"\0")
+    reply = kws["streamstatus"].handle({})
+    assert not reply["ok"]
+    assert "too short to be a stream" in reply["error"]
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    assert not _runs(grabber_log)[-1].endswith(" -R")
+    assert get(kws["streamstatus"]).startswith("ok:")
