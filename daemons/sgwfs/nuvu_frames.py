@@ -4,7 +4,8 @@ The stream is kept matching the camera: created when missing, replaced when it n
 fits, with the camera settings in its keywords. One source fills it at a time: the SDK source
 (a thread, for testing until the C frame writer) or the grabber, a placeholder for that
 writer. A stream on a GPU belongs to the writer: this process reads its metadata but never
-opens or replaces it while the writer runs.
+opens or replaces it while the writer runs. Every frame the SDK source reads passes the frame
+guard, which makes the camera dark on too much light.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import ctypes
 import logging
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, Protocol
@@ -21,6 +22,7 @@ from typing import Any, Final, Protocol
 from nuvu import NuvuCamera  # pylint: disable=no-name-in-module
 
 # isort: split
+import numpy as np
 from image_stream import (
     CPU,
     DEFAULT_LIBRARY,
@@ -50,6 +52,9 @@ DEFAULTS: Final = {"library": DEFAULT_LIBRARY, "stream": "nuvu_frame",
 KEYWORD_SLOTS: Final = 32
 MISSING: Final = "missing"
 STOP_TIMEOUT_S: Final = 10.0
+SATURATED: Final = 65535
+# ADU above the frame median; the dark test phases use it to catch light leaks
+DEFAULT_PEAK_CAP_ADU: Final = 500.0
 
 
 def check_source(name: str) -> str | None:
@@ -111,6 +116,56 @@ def _mismatch(metadata: ImageMetadata | None, shape: tuple[int, int] | None) -> 
     return next((reason for fits, reason in checks if not fits), None)
 
 
+class FrameGuard:
+    """Trips on a frame with too much light and makes the camera dark.
+
+    Over-illumination with EM gain ages or damages the EM register (HNü manual 2.4), the one
+    way to destroy the detector. A frame trips the guard when its brightest pixel is more than
+    cap above the frame median, or when any pixel saturates. The median stands in for bias,
+    which shifts by tens of ADU between sessions; a wavefront sensor's sparse spots barely
+    move it.
+    """
+
+    def __init__(self, configured_cap: float, make_dark: Callable[[], bool]) -> None:
+        """Start at configured_cap; make_dark brings EM gain to minimum and closes the shutter.
+
+        :param make_dark: returns False if a step failed
+        """
+        self.configured_cap = configured_cap
+        self.cap = configured_cap
+        # Peak above the median of the last frame checked; None before the first
+        self.peak: float | None = None
+        self._make_dark = make_dark
+
+    def make_dark(self) -> bool:
+        """Bring EM gain to minimum and close the shutter; False if a step failed."""
+        return self._make_dark()
+
+    def reset(self) -> None:
+        """Restore the configured cap."""
+        self.cap = self.configured_cap
+
+    def check(self, image: np.ndarray) -> str | None:
+        """Return why image trips the guard, or None."""
+        brightest = int(image.max())
+        self.peak = brightest - float(np.median(image))
+        if brightest >= SATURATED:
+            return "frame has saturated pixels"
+        if self.peak > self.cap:
+            return f"frame peak {self.peak:.0f} ADU above its median passes peakcap {self.cap:.0f}"
+        return None
+
+    def check_gain_step(self, current: int, gain: int) -> str | None:
+        """Return why raising EM gain from current to gain would trip the guard, or None."""
+        if self.peak is None or current <= 0 or gain <= current:
+            return None
+        predicted = self.peak * gain / current
+        if predicted <= self.cap:
+            return None
+        return (f"EM gain {gain} would bring the frame peak to about {predicted:.0f} ADU above "
+                f"its median, past peakcap {self.cap:.0f}")
+
+
 @dataclass
 class SourceStats:
     """What a source has done since it last started."""
@@ -144,8 +199,12 @@ class Frames:
     stream unavailable, with the reason, rather than raising.
     """
 
-    def __init__(self, settings: Any, camera: NuvuCamera, logger: logging.Logger) -> None:
-        """Set up from the frames config section; raise if it is invalid."""
+    def __init__(self, settings: Any, camera: NuvuCamera, guard: FrameGuard,
+                 logger: logging.Logger) -> None:
+        """Set up from the frames config section; raise if it is invalid.
+
+        :param guard: checks every frame the SDK source reads
+        """
         checked = _settings(settings)
         self.name = checked["stream"]
         self.source_name = SourceName(checked["source"])
@@ -154,7 +213,7 @@ class Frames:
         self._library: ctypes.CDLL | None = None
         self._stream: ImageStream | None = None
         self._sources: dict[SourceName, FrameSource] = {
-            SourceName.SDK: SdkSource(camera, self, logger),
+            SourceName.SDK: SdkSource(camera, self, guard, logger),
             SourceName.GRABBER: GrabberSource()}
         try:
             self._library = load_library(checked["library"])
@@ -270,12 +329,14 @@ class SdkSource:
 
     For testing until the C writer: Python does not keep up with the camera at 1.8 kHz. A read
     that fails stops it, so in an external trigger mode frames must arrive within the read
-    timeout.
+    timeout. A frame that trips the guard stops it and makes the camera dark.
     """
 
-    def __init__(self, camera: NuvuCamera, frames: Frames, logger: logging.Logger) -> None:
+    def __init__(self, camera: NuvuCamera, frames: Frames, guard: FrameGuard,
+                 logger: logging.Logger) -> None:
         self._camera = camera
         self._frames = frames
+        self._guard = guard
         self._logger = logger
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -325,14 +386,21 @@ class SdkSource:
                 return
             self.stats.written += 1
             self.stats.skipped += frame.skipped
+            if (reason := self._guard.check(frame.image)) is not None:
+                self._fail(reason, dark=True)
+                return
 
-    def _fail(self, reason: str) -> None:
+    def _fail(self, reason: str, *, dark: bool = False) -> None:
         # A read cut short by stop() is not a failure
         if self._stopping.is_set():
             return
         self.stats.error = reason
         self._logger.error("Streaming stopped: %s", reason)
+        # Stopping the acquisition first ends EM multiplication at once
         self._camera.abort()
+        if dark and not self._guard.make_dark():
+            self.stats.error += "; could not make the camera dark, see the daemon log"
+            self._logger.error("Frame guard could not make the camera dark")
 
 
 class GrabberSource:

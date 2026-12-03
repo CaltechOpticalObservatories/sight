@@ -23,6 +23,7 @@ hardware:
 
 limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
+  peak_cap: 500.0             # ADU above the frame median; a brighter frame makes the camera dark
 
 frames:
   library: /usr/local/milk/lib/libImageStreamIO.so  # MILK without CUDA: this stream is on the CPU

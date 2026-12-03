@@ -39,7 +39,13 @@ from nuvu import (  # pylint: disable=import-self,no-name-in-module
 
 # isort: split
 from image_stream import Keyword, StreamError
-from nuvu_frames import Frames, SourceName, check_source
+from nuvu_frames import (
+    DEFAULT_PEAK_CAP_ADU,
+    FrameGuard,
+    Frames,
+    SourceName,
+    check_source,
+)
 
 from sight.driverdaemon import SightDriverDaemon
 
@@ -128,6 +134,11 @@ def _choice_check(enum_cls: type[IntEnum], excluded: tuple[IntEnum, ...] = ()
 def _check_not_negative(value: float) -> str | None:
     """Return why value is negative, or None."""
     return None if value >= 0 else f"must not be negative, got {value}"
+
+
+def _check_positive(value: float) -> str | None:
+    """Return why value is not above zero, or None."""
+    return None if value > 0 else f"must be above zero, got {value}"
 
 
 class WarmupState(StrEnum):
@@ -233,6 +244,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         # Built in on_start, once libby has loaded the config
         self._camera: NuvuCamera | None = None
         self._frames: Frames | None = None
+        self._guard: FrameGuard | None = None
         self._warmup: Warmup | None = None
         self._min_target_temp = MIN_TARGET_TEMP_C
         # The cold guard the config asks for; every connect restores it
@@ -247,6 +259,11 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     def frames(self) -> Frames:
         """The frame stream and its sources, built from the frames section of the config."""
         return _started(self._frames, "frame stream")
+
+    @property
+    def guard(self) -> FrameGuard:
+        """The frame guard, with its cap from the limits section of the config."""
+        return _started(self._guard, "frame guard")
 
     @property
     def warmup(self) -> Warmup:
@@ -272,7 +289,13 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._min_target_temp = _number(
             self.get_config("limits.min_target_temp", MIN_TARGET_TEMP_C),
             "limits.min_target_temp")
-        self._frames = Frames(self.get_config("frames") or {}, self._camera, self.logger)
+        peak_cap = _number(self.get_config("limits.peak_cap", DEFAULT_PEAK_CAP_ADU),
+                           "limits.peak_cap")
+        if reason := _check_positive(peak_cap):
+            raise ValueError(f"limits.peak_cap {reason}")
+        self._guard = FrameGuard(peak_cap, self._go_dark)
+        self._frames = Frames(self.get_config("frames") or {}, self._camera, self._guard,
+                              self.logger)
         self._warmup = Warmup(self._camera, self.logger)
         self._register_daemon_keywords()
         self._register_identity_keywords()
@@ -577,6 +600,21 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                      getter=lambda: self.frames.source.stats.skipped,
                      description="Frames the camera delivered but the source missed since "
                                  "streaming last started.")
+        registry.float("peakcap",
+                       getter=lambda: self.guard.cap,
+                       setter=self._set_peak_cap,
+                       validator=_check_positive,
+                       units="ADU",
+                       description="Frame guard: a frame whose brightest pixel is more than this "
+                                   "above the frame median, or that saturates, stops streaming "
+                                   "with EM gain at minimum and the shutter closed; raising EM "
+                                   "gain while streaming is refused if it would pass it. Every "
+                                   "connect restores limits.peak_cap.")
+        registry.float("framepeak",
+                       getter=self._frame_peak,
+                       units="ADU",
+                       description="Brightest pixel above the median of the last frame the "
+                                   "frame guard checked.")
         registry.bool("isacquiring",
                       getter=lambda: _required(self.camera.is_acquiring(), "whether it acquires"),
                       description="Camera acquisition in progress.")
@@ -626,7 +664,25 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _set_em_gain(self, gain: int) -> None:
         self._refuse_while_warming("change EM gain")
+        if self.frames.streaming:
+            current = _required(self.camera.get_em_gain(), "its EM gain")
+            if reason := self.guard.check_gain_step(current, gain):
+                raise RuntimeError(reason)
         self._apply(self.camera.set_em_gain, gain, action=f"accept EM gain {gain}")
+
+    def _set_peak_cap(self, cap: float) -> None:
+        # Above the config's cap is a deliberate step for a light phase, so it stands out
+        guard = self.guard
+        log = self.logger.warning if cap > guard.configured_cap else self.logger.info
+        log("Frame guard peakcap set to %.0f ADU (config %.0f, restored on connect)", cap,
+            guard.configured_cap)
+        guard.cap = cap
+
+    def _frame_peak(self) -> float:
+        peak = self.guard.peak
+        if peak is None:
+            raise RuntimeError("no frame checked yet; start streaming first")
+        return peak
 
     def _register_warmup_keywords(self) -> None:
         registry = self.keyword_registry
@@ -660,8 +716,9 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     def _connect(self) -> None:
         # Opening the camera sets its target to -60 C, so it cools again
         self.warmup.reset()
-        # A guard switched off by keyword lasts only until the next connect
+        # Guards changed by keyword last only until the next connect
         self.camera.em_gain_requires_cold = self._configured_cold_guard
+        self.guard.reset()
         # The driver logs the camera it connected to
         self.camera.connect()
         self._refresh_stream()
@@ -696,6 +753,12 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
             self.logger.error("Could not stop streaming: %s", error)
             return False
         return True
+
+    def _go_dark(self) -> bool:
+        """Bring EM gain to minimum and close the shutter; False if either step failed."""
+        gain_ok = self._em_gain_to_minimum()
+        shutter_ok = self.camera.set_shutter_mode(ShutterMode.CLOSE)
+        return gain_ok and shutter_ok
 
     def _em_gain_to_minimum(self) -> bool:
         camera = self.camera

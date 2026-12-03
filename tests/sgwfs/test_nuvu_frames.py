@@ -2,6 +2,7 @@
 
 Run against the fake SDK and libImageStreamIO; tests that need the library skip without it.
 """
+# pylint: disable=redefined-outer-name
 import ctypes
 import os
 import subprocess
@@ -15,10 +16,12 @@ from fake_sdk import FakeSdk
 from image_stream import CPU, ImageStream, read_metadata
 from keyword_client import Started, get, keywords, put, wait_for
 from libby.keyword import Keyword
-from nuvu_frames import KEYWORD_SLOTS
+from nuvu_frames import KEYWORD_SLOTS, SATURATED, FrameGuard
 
 FULL_FRAME = (128, 128)
 FRAMES = 5
+SHUTTER_CLOSE = 2
+BIAS_ADU = 3600
 uses_library = pytest.mark.usefixtures("milk_library")
 
 
@@ -56,6 +59,14 @@ def _stream(kws: dict[str, Keyword]) -> None:
 
 def _refuse(_self: FakeSdk, _cam: Any, _value: Any) -> int:
     return 1
+
+
+@pytest.fixture
+def cold_camera(fake_sdk: FakeSdk) -> FakeSdk:
+    """A camera cold enough for calibrated EM gain above its minimum."""
+    fake_sdk.state.update(cold=True)
+    fake_sdk.state["temps"][0] = -60.0
+    return fake_sdk
 
 
 @uses_library
@@ -286,3 +297,69 @@ def test_bad_frames_config_stops_start(make_daemon: Callable[[dict[str, Any]], A
     nuvu_config["frames"].update(frames)
     with pytest.raises(error, match=match):
         make_daemon(nuvu_config).on_start()
+
+
+@pytest.mark.parametrize("peak, saturate, tripped", [
+    (400, False, None),
+    (600, False, "frame peak 600 ADU above its median passes peakcap 500"),
+    (0, True, "frame has saturated pixels"),
+])
+def test_frame_guard_rules(peak: int, saturate: bool, tripped: str | None) -> None:
+    """A frame trips the guard when its peak above the median passes the cap or it saturates."""
+    guard = FrameGuard(500.0, make_dark=lambda: True)
+    image = np.full(FULL_FRAME, BIAS_ADU, dtype=np.uint16)
+    image[0, 0] = SATURATED if saturate else BIAS_ADU + peak
+    assert guard.check(image) == tripped
+
+
+def test_frame_guard_predicts_gain_steps() -> None:
+    """A gain step is refused when the last peak scaled by the step would pass the cap."""
+    guard = FrameGuard(500.0, make_dark=lambda: True)
+    assert guard.check_gain_step(1, 100) is None
+    image = np.full(FULL_FRAME, BIAS_ADU, dtype=np.uint16)
+    image[0, 0] = BIAS_ADU + 200
+    guard.check(image)
+    assert guard.check_gain_step(1, 2) is None
+    assert guard.check_gain_step(2, 1) is None
+    assert "about 600 ADU" in str(guard.check_gain_step(1, 3))
+
+
+@uses_library
+def test_bright_frame_makes_camera_dark(started: Started, cold_camera: FakeSdk) -> None:
+    """A frame over peakcap stops streaming with EM gain at minimum and the shutter closed."""
+    _, kws = started
+    assert put(kws["emgain"], 10)["ok"]
+    _stream(kws)
+    assert get(kws["framepeak"]) < get(kws["peakcap"])
+    cold_camera.state["spot_adu"] = 1000
+    wait_for(lambda: get(kws["isstreaming"]) is False, "the frame guard to trip")
+    assert "passes peakcap 500" in get(kws["streamingerror"])
+    assert (cold_camera.state["em_gain"], cold_camera.state["shutter"],
+            cold_camera.state["acquiring"]) == (1, SHUTTER_CLOSE, 0)
+
+
+@uses_library
+def test_gain_step_past_peakcap_refused(started: Started, cold_camera: FakeSdk) -> None:
+    """While streaming, a gain step whose predicted peak passes peakcap is refused."""
+    _, kws = started
+    cold_camera.state["spot_adu"] = 300
+    _stream(kws)
+    reply = put(kws["emgain"], 2)
+    assert not reply["ok"]
+    assert "past peakcap 500" in reply["error"]
+    assert get(kws["emgain"]) == 1
+    assert put(kws["peakcap"], 1000.0)["ok"]
+    assert put(kws["emgain"], 2)["ok"]
+    assert get(kws["isstreaming"]) is True
+
+
+def test_peakcap_lasts_until_connect(started: Started) -> None:
+    """peakcap changed by keyword lasts until the next connect; a cap of zero is refused."""
+    _, kws = started
+    assert not put(kws["framepeak"], 1.0)["ok"]
+    assert not kws["framepeak"].handle({})["ok"]
+    assert not put(kws["peakcap"], 0.0)["ok"]
+    assert put(kws["peakcap"], 8800.0)["ok"]
+    assert put(kws["isconnected"], False)["ok"]
+    assert put(kws["isconnected"], True)["ok"]
+    assert get(kws["peakcap"]) == 500.0

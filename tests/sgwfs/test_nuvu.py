@@ -219,11 +219,16 @@ def test_target_temp_floor_from_config(make_daemon: Callable[[dict[str, Any]], A
     assert put(kws["targettemp"], -65.0)["ok"]
 
 
-def test_bad_target_temp_floor_stops_start(make_daemon: Callable[[dict[str, Any]], Any],
-                                           nuvu_config: dict[str, Any]) -> None:
-    """A floor that is not a number stops the daemon at start."""
-    nuvu_config["limits"] = {"min_target_temp": "cold"}
-    with pytest.raises(TypeError, match="limits.min_target_temp must be a number"):
+@pytest.mark.parametrize("limits, match", [
+    ({"min_target_temp": "cold"}, "limits.min_target_temp must be a number"),
+    ({"peak_cap": 0}, "limits.peak_cap must be above zero"),
+])
+def test_bad_limits_stop_start(make_daemon: Callable[[dict[str, Any]], Any],
+                               nuvu_config: dict[str, Any], limits: dict[str, Any],
+                               match: str) -> None:
+    """A limit that is not a number, or a cap that is not positive, stops the daemon at start."""
+    nuvu_config["limits"] = limits
+    with pytest.raises((TypeError, ValueError), match=match):
         make_daemon(nuvu_config).on_start()
 
 
