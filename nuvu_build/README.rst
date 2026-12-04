@@ -288,18 +288,42 @@ Frame grabber
 -------------
 
 The daemon runs SCExAO's ``hwacq-edttake`` as the only writer of the ``nuvu_frame``
-stream. Its source is private: build it from a local checkout on the RTC and never copy it
-into this repository. Its ``interfaces/edt/install.sh`` builds it against the MILK the
-daemon uses, which has no CUDA, so the stream is on the CPU:
+stream. Its source is private, so it never enters this repository: it lives beside the
+sight checkout, in ``/opt/scexao``, owned by the daemons' user as ``/opt/sight/app`` is.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Path
+     - What
+   * - ``/opt/scexao/src``
+     - The SCExAO checkout, pulled by hand
+   * - ``/opt/scexao/bin/hwacq-edttake``
+     - What the daemon runs (``grabber.executable`` in ``sgwfs_nuvu.yaml``)
+   * - ``/opt/scexao/bin/hwacq-edttake.source``
+     - The checkout's commit it was built from
+
+Once per host, with sudo, then as ``hespy`` with your own credentials for the private
+repository:
 
 .. code-block:: bash
 
-   cd <checkout>/interfaces/edt
-   SCEXAO_HW=<checkout> MILK_ROOT=~/new_cacao/milk MILK_INSTALLDIR=/usr/local/milk ./install.sh
-   sudo install -m 755 <checkout>/bin/hwacq-edttake /usr/local/bin/
+   sudo install -d -o hespy -g sight-ops -m 2775 /opt/scexao
+   git clone <SCExAO repository> /opt/scexao/src
 
-The unit runs with ``ProtectHome``, so the executable must be outside ``/home``;
-``grabber.executable`` in ``sgwfs_nuvu.yaml`` names it.
+Build and install, and again after every pull of the checkout:
+
+.. code-block:: bash
+
+   /opt/sight/app/nuvu_build/install_edttake.sh
+
+The script runs the checkout's ``interfaces/edt/install.sh`` against the MILK the daemon
+reads with (``/usr/local/milk``, no CUDA, so the stream is on the CPU; source in
+``~/new_cacao/milk``, or set ``MILK_ROOT``). It then installs the executable by rename, so a
+running grabber is not disturbed, and checks that it finds its libraries without
+``LD_LIBRARY_PATH``, as it must under the unit. The unit's ``ProtectHome`` is why nothing
+here lives in ``/home``.
 
 ----
 
