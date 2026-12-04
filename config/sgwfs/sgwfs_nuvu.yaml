@@ -25,7 +25,7 @@ limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
 
 grabber:
-  executable: /opt/scexao/bin/hwacq-edttake  # nuvu_build/install_edttake.sh builds it
+  executable: /opt/edttake/bin/hwacq-edttake  # nuvu_build/install_edttake.sh builds it
   library: /usr/local/milk/lib/libImageStreamIO.so  # reads and removes the stream; never writes it
   stream: nuvu_frame          # written by edttake only; see streamstatus
 

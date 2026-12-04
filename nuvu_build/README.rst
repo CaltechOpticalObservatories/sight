@@ -287,9 +287,10 @@ Build the tools on the RTC:
 Frame grabber
 -------------
 
-The daemon runs SCExAO's ``hwacq-edttake`` as the only writer of the ``nuvu_frame``
-stream. Its source is private, so it never enters this repository: it lives beside the
-sight checkout, in ``/opt/scexao``, owned by the daemons' user as ``/opt/sight/app`` is.
+The daemon runs ``hwacq-edttake`` as the only writer of the ``nuvu_frame`` stream. It is
+the SCExAO project's EDT frame grabber, which we use with thanks. Its source is private, so
+it never enters this repository: it lives beside the sight checkout, in ``/opt/edttake``,
+owned by the daemons' user as ``/opt/sight/app`` is.
 
 .. list-table::
    :header-rows: 1
@@ -297,11 +298,11 @@ sight checkout, in ``/opt/scexao``, owned by the daemons' user as ``/opt/sight/a
 
    * - Path
      - What
-   * - ``/opt/scexao/src``
-     - The SCExAO checkout, pulled by hand
-   * - ``/opt/scexao/bin/hwacq-edttake``
+   * - ``/opt/edttake/src``
+     - The private checkout, pulled by hand
+   * - ``/opt/edttake/bin/hwacq-edttake``
      - What the daemon runs (``grabber.executable`` in ``sgwfs_nuvu.yaml``)
-   * - ``/opt/scexao/bin/hwacq-edttake.source``
+   * - ``/opt/edttake/bin/hwacq-edttake.source``
      - The checkout's commit it was built from
 
 Once per host, with sudo, then as ``hespy`` with your own credentials for the private
@@ -309,8 +310,8 @@ repository:
 
 .. code-block:: bash
 
-   sudo install -d -o hespy -g sight-ops -m 2775 /opt/scexao
-   git clone <SCExAO repository> /opt/scexao/src
+   sudo install -d -o hespy -g sight-ops -m 2775 /opt/edttake
+   git clone <hwacq-edttake repository> /opt/edttake/src
 
 Build and install, and again after every pull of the checkout:
 

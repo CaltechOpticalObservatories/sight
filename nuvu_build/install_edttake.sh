@@ -1,12 +1,13 @@
 #!/bin/bash
-# Build SCExAO's hwacq-edttake from its private checkout in /opt/scexao/src into /opt/scexao/bin
+# Build hwacq-edttake from its private checkout in /opt/edttake/src into /opt/edttake/bin
 #   ./install_edttake.sh            (as the daemons' user; no sudo)
-# The source is private and never enters this repository. The one-time setup of /opt/scexao
-# and the clone are in README.rst, section 5. Rerun after pulling the checkout; a running
-# edttake keeps its old binary until the grabber restarts.
+# hwacq-edttake is the SCExAO project's EDT frame grabber; its source is private and never
+# enters this repository. The one-time setup of /opt/edttake and the clone are in
+# README.rst, section 5. Rerun after pulling the checkout; a running edttake keeps its old
+# binary until the grabber restarts.
 set -euo pipefail
 
-readonly ROOT=/opt/scexao
+readonly ROOT=/opt/edttake
 readonly SOURCE=$ROOT/src
 readonly BIN=$ROOT/bin
 readonly EXECUTABLE=hwacq-edttake
@@ -20,13 +21,14 @@ preflight() {
     # The daemons run as this user and the checkout is theirs, as /opt/sight/app is
     ((EUID != 0)) || die "run as the daemons' user, not root"
     [[ -w $ROOT ]] || die "$ROOT is missing or not writable by $(id -un); see README.rst, section 5"
-    [[ -x $SOURCE/interfaces/edt/install.sh ]] || die "no SCExAO checkout in $SOURCE"
+    [[ -x $SOURCE/interfaces/edt/install.sh ]] || die "no hwacq-edttake checkout in $SOURCE"
     [[ -f $MILK_INSTALLDIR/lib/libImageStreamIO.so ]] || die "no MILK in $MILK_INSTALLDIR"
     [[ -d $MILK_ROOT ]] || die "no MILK source in $MILK_ROOT; set MILK_ROOT"
 }
 
 build() {
     cd "$SOURCE/interfaces/edt"
+    # SCEXAO_HW is the checkout's own name for its root
     run env SCEXAO_HW="$SOURCE" MILK_ROOT="$MILK_ROOT" MILK_INSTALLDIR="$MILK_INSTALLDIR" ./install.sh
     [[ -x $SOURCE/bin/$EXECUTABLE ]] || die "the build made no $SOURCE/bin/$EXECUTABLE"
 }
