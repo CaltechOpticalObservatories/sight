@@ -287,19 +287,60 @@ Build the tools on the RTC:
 Frame grabber
 -------------
 
-The daemon runs SCExAO's ``hwacq-edttake`` as the only writer of the ``nuvu_frame``
-stream. Its source is private: build it from a local checkout on the RTC and never copy it
-into this repository. Its ``interfaces/edt/install.sh`` builds it against the MILK the
-daemon uses, which has no CUDA, so the stream is on the CPU:
+The daemon runs ``hwacq-edttake`` as the only writer of the ``nuvu_frame`` stream.
+
+.. note::
+
+   ``hwacq-edttake`` is the work of the SCExAO team (Subaru Coronagraphic Extreme Adaptive
+   Optics, Subaru Telescope). It is the camera acquisition program they run on their own EDT
+   frame grabbers, and they shared it with us. Every frame SIGHT's Nuvu wavefront sensor
+   delivers passes through it: taking each frame off the board, writing it into the
+   stream, and measuring the frame rate (``MFRATE``) are its work. We are grateful to them
+   for it.
+
+Its source is private, so it never enters this repository: it lives beside the sight
+checkout, in ``/opt/edttake``, owned by the daemons' user as ``/opt/sight/app`` is.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Path
+     - What
+   * - ``/opt/edttake/src/interfaces/edt``
+     - The grabber's source: only this folder of the private source the SCExAO team shared
+   * - ``/opt/edttake/bin/hwacq-edttake``
+     - What the daemon runs (``grabber.executable`` in ``sgwfs_nuvu.yaml``)
+   * - ``/opt/edttake/bin/hwacq-edttake.source``
+     - Checksums of the source it was built from
+
+Once per host, with sudo:
 
 .. code-block:: bash
 
-   cd <checkout>/interfaces/edt
-   SCEXAO_HW=<checkout> MILK_ROOT=~/new_cacao/milk MILK_INSTALLDIR=/usr/local/milk ./install.sh
-   sudo install -m 755 <checkout>/bin/hwacq-edttake /usr/local/bin/
+   sudo install -d -o hespy -g sight-ops -m 2775 /opt/edttake
 
-The unit runs with ``ProtectHome``, so the executable must be outside ``/home``;
-``grabber.executable`` in ``sgwfs_nuvu.yaml`` names it.
+Then, from the workstation that holds the private source, copy its ``interfaces/edt``
+folder and nothing else of it, into a folder only the daemons' user and ``sight-ops`` can
+read:
+
+.. code-block:: bash
+
+   ssh sight-rtc install -d -m 2750 /opt/edttake/src /opt/edttake/src/interfaces
+   rsync -rlt <private source>/interfaces/edt/ sight-rtc:/opt/edttake/src/interfaces/edt/
+
+Build and install on the RTC, and again after every new copy of the source:
+
+.. code-block:: bash
+
+   /opt/sight/app/nuvu_build/install_edttake.sh
+
+The script runs the source's own ``interfaces/edt/install.sh`` against the MILK the daemon
+reads with (``/usr/local/milk``, no CUDA, so the stream is on the CPU), using the
+ImageStreamIO headers installed with that library. It then checks that the executable finds
+its libraries without ``LD_LIBRARY_PATH``, as it must under the unit, and installs it by
+rename, so a running grabber is not disturbed. The unit's ``ProtectHome`` is why nothing
+here lives in ``/home``.
 
 ----
 
@@ -348,7 +389,7 @@ Run with the camera off.
      - "Found 0 camera(s)" in about 10 s, no hang
    * - ``./run.sh status.py``
      - "no camera found", exit 1, no traceback
-   * - ``ldd /usr/local/bin/hwacq-edttake | grep ImageStreamIO``
+   * - ``ldd /opt/edttake/bin/hwacq-edttake | grep ImageStreamIO``
      - ``/usr/local/milk/lib/libImageStreamIO.so``
    * - ``head -2`` of the newest ``~/.nuvu/Logs/nc_driver/ncLogFile_*``
      - ``NUVU CAMERAS SDK 4.12.0 LOG`` and ``--- EPISODE 1 ---`` (missing

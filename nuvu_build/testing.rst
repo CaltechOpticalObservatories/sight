@@ -36,7 +36,7 @@ At a glance
    * - Driver
      - ``nuvu``, the submodule ``src/sight/driver/nuvu`` of the deployed checkout ``/opt/sight/app``
    * - Frames
-     - ``nuvu_frame`` in ``/milk/shm``, written only by ``/usr/local/bin/hwacq-edttake``: 2-D uint16 at the grabber buffer size, edttake's keywords (``MFRATE`` measured rate)
+     - ``nuvu_frame`` in ``/milk/shm``, written only by ``/opt/edttake/bin/hwacq-edttake`` (the SCExAO team's grabber, see ``README.rst``): 2-D uint16 at the grabber buffer size, edttake's keywords (``MFRATE`` measured rate)
    * - Control
      - ``libby show|modify|waitfor sgwfs.nuvu.<keyword>``; ``sight start|stop|status|logs sgwfs_nuvu``
    * - Readout mode
@@ -332,7 +332,7 @@ Phase 2b
 --------
 
 The first frames, and the questions the code cannot settle. Build and install
-``hwacq-edttake`` first (``README.rst``, section 5).
+``hwacq-edttake`` first with ``nuvu_build/install_edttake.sh`` (``README.rst``, section 5).
 
 .. code-block:: bash
 
@@ -355,18 +355,16 @@ Settle, and record in the session log:
 - Is the stream's size the SDK's grabber buffer size (``status.py``)? If not, the daemon
   never reuses the stream, which is safe but makes readers re-attach on every restart.
 - Where is the 128x128 image inside the stream (``grabber_data_region``), and does it need
-  edttake's EDT config (SCExAO's KalAO Nuvu is 520x70) or only what the SDK sets? Does
+  edttake's EDT config (its KalAO Nuvu config is 520x70) or only what the SDK sets? Does
   ``readout_pixel_depth_bits`` read 9 to 16 (streaming is refused otherwise: edttake writes
   two bytes per pixel), and do ``readout_taps`` and ``camera_link_mode`` match that config?
 - In serial-only mode, does a driver image read fail at once, or wait out the read timeout?
   With the daemon stopped, in ``/opt/sight/venv/bin/python3``: ``connect(0, 0)``,
   ``set_shutter_mode("close")``, ``set_serial_only()``, ``start()``, then time
   ``read_image()``, then ``abort()`` and ``disconnect()``. If it waits, the driver should refuse reads in serial-only mode.
-- Does ``systemctl show -p KillMode sight@sgwfs_nuvu`` say ``mixed``? Under the default
-  (control-group) ``sight stop`` also sends SIGTERM to edttake, so every stop removes the
-  stream and logs a false grabber failure. Until instrumentctl's template sets it, add it for
-  this instance with ``sudo systemctl edit sight@sgwfs_nuvu`` (``[Service]``,
-  ``KillMode=mixed``). Then, while streaming: does ``sight stop sgwfs_nuvu`` leave
+- Does ``systemctl show -p KillMode sight@sgwfs_nuvu`` say ``mixed`` (instrumentctl's unit
+  sets it)? Under control-group ``sight stop`` also sends SIGTERM to edttake, so every stop
+  removes the stream and logs a false grabber failure. Then, while streaming: does ``sight stop sgwfs_nuvu`` leave
   ``nuvu_frame`` in ``/milk/shm``, with no "exited by itself" in the log? After ``sudo kill
   -9`` of the daemon's main pid, is edttake gone before systemd restarts the daemon? If not,
   the next connect opens the camera and selects readout mode 1, before serial-only mode is
@@ -443,6 +441,7 @@ Before a session
    journalctl -k -b --no-pager | grep -E "BUG|WARNING|edt_pci_pdv" | tail   # no BUGs
    git -C /opt/sight/app log -1 --oneline     # the code under test
    git -C /opt/sight/app/src/sight/driver/nuvu log -1 --oneline
+   cat /opt/edttake/bin/hwacq-edttake.source   # the edttake under test
    sight status sgwfs_nuvu
    libby list sgwfs.%                         # the broker answers
    ip -4 addr show enp100s0                   # 192.168.1.10/24 (for the PDU)

@@ -135,6 +135,13 @@ recreate the environment with `tox -r -e docs`.
 
 See `docs/contributing.md` for writing conventions.
 
+## Acknowledgements
+
+The Nuvu wavefront sensor's frames are taken by `hwacq-edttake`, the camera acquisition
+program written by the SCExAO team at the Subaru Telescope, who shared it with us. Its
+source is private and stays out of this repository; `nuvu_build/README.rst` describes how
+it is built and used.
+
 ## License
 
 See [LICENSE](LICENSE).
