@@ -515,7 +515,7 @@ Kept on the workstation, under ``~/sight-dev/``:
    * - ``daily_log/<date>.md``
      - Running log of each day: what was done, results, decisions, open items
    * - ``daily_log/rtc/nuvu/``
-     - Session output per phase: commands and replies, ``sight logs sgwfs_nuvu`` excerpts, ``status.py`` reports, SDK logs
+     - Session output per phase: commands and replies, ``sight logs sgwfs_nuvu`` excerpts, ``status.py`` reports, SDK logs (the daemon's in ``/var/log/sight/nuvu_sdk/nc_driver/``)
    * - ``nuvu/nuvu_summary.md``
      - Camera, host and driver summary, results so far, open items
    * - ``nuvu/edt/``
@@ -557,3 +557,8 @@ Known issues and watch items
 - **edttake outlives a daemon run by hand.** Under the unit, stopping or killing the daemon
   takes edttake down with it; run by hand in ``tmux``, kill a leftover edttake before
   starting the daemon again.
+- **SDK logs** go to ``hardware.sdk.log_dir`` in the daemon's config, relative to its working
+  directory: ``/var/log/sight/nuvu_sdk/nc_driver/`` under the unit, ``nuvu_sdk/`` in the
+  current folder when run by hand; ``status.py`` and NuPixel still use ``~/.nuvu/Logs``.
+  Without it the unit's ``ProtectHome`` makes every camera open fail with
+  ``NC_ERROR_FAILED_TO_MAKE_DIR`` (5001), found in Phase 1b on 2026-12-04.

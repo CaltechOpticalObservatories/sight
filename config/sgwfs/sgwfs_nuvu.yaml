@@ -20,6 +20,8 @@ hardware:
     allow_raw: false
     requires_cold: true         # refuse EM gain above its minimum on a warm CCD
     max_ccd_temp: -30.0         # C; warmest CCD temperature that counts as cold
+  sdk:
+    log_dir: nuvu_sdk           # the SDK's own logs, beside the daemons' in /var/log/sight
 
 limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
