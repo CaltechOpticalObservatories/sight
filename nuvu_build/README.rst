@@ -2,7 +2,9 @@
 Nuvu HNü 128: SDK Build on the SIGHT RTC
 =========================================
 
-:Status: Built; Phases 0 to 4 passed, Phase 5 waits for confirmed camera cooling
+:Status: Built; Phases 0 to 2 passed through the daemon (2026-12-04); streaming (Phase 2b)
+   blocked until the SDK no longer holds the grabber channel; Phase 5 waits for confirmed
+   camera cooling
 :Prerequisite: :doc:`software_build` through :ref:`section-edt` complete and verified
 :Hardware: Nuvu HNü 128 EMCCD camera, SN06283454, CCD60 128x128
 :Interface: EDT VisionLink F1 framegrabber, unit 0, Camera Link channel 0
