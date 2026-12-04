@@ -15,6 +15,13 @@ much light. The bring-up script ``status.py`` and the tools in this folder only 
 installation. Building the host side is in
 :doc:`nuvu_build` (``README.rst`` in this folder).
 
+.. warning::
+
+   **Do not start streaming** (``isstreaming true``) until the daemon's streaming design
+   changes. Round 1 (2026-12-04) showed that the SDK, opened through its EDT plugin, holds
+   the channel's DMA buffers, so edttake cannot take frames, and starting the acquisition
+   crashes the daemon in libnuvu. See `Phase 2b`_.
+
 At a glance
 ===========
 
@@ -212,35 +219,35 @@ Test phases
    * - 0. Software gate
      - Kernel, patched EDT module, SDK, `Before a session`_ checks; the sight test suite passes (CI); the daemon tests pass on ``hesperus`` against its own libImageStreamIO
      - Camera off
-     - Passed 2026-11-03 (driver ``9f9ae01``); rerun with the current driver
+     - Passed 2026-12-04 (sight ``5cf8408``, driver ``f93c98c``): 104 daemon tests on ``hesperus``
    * - 0b. Plugin path
      - ``tools/serial_noise`` per channel; ``tools/cameras_enumeration`` and ``run.sh status.py`` finish without a hang (no camera, exit 1)
      - Camera off
-     - Passed 2026-11-03; rerun
+     - Passed 2026-12-04
    * - 1. Audit
      - Host, PDU, bench, broker login, ``~/.libby/cli_config.yaml``
      - Camera off
-     - Passed 2026-11-03; rerun with the broker
+     - Passed 2026-12-04 with the broker
    * - 1b. Daemon, camera off
      - See `Phase 1b`_
      - Camera off
-     - Not started
+     - Passed 2026-12-04, by hand and as the service
    * - 2. Power and connect
      - See `Phase 2`_
      - Gain 1; cap on; under 4 min
-     - Passed 2026-11-03 with the bring-up scripts; rerun through the daemon
+     - Passed 2026-12-04 through the daemon
    * - 2b. Grabber
      - See `Phase 2b`_
      - Gain 1; cap on; under 4 min
-     - Not started
+     - **Blocked** 2026-12-04: the SDK's EDT plugin and edttake cannot share the channel
    * - 3. Dark frames, warm
      - See `Phase 3`_
      - Gain 1; cap on
-     - Passed 2026-11-03 with the bring-up scripts; rerun through the daemon
+     - Passed 2026-11-03 with the bring-up scripts; through the daemon waits for Phase 2b
    * - 4. Edge cases
      - See `Phase 4`_
      - Gain 1; cap on
-     - Passed 2026-11-03 with the bring-up scripts; rerun through the daemon
+     - Passed 2026-11-03 with the bring-up scripts; through the daemon waits for Phase 2b
    * - 5. Mild cooling
      - See `Phase 5`_
      - Target ≥ -20 °C; gain 1
@@ -371,6 +378,35 @@ Settle, and record in the session log:
   set, on a channel edttake still uses.
 - Does ``framerate`` report in serial-only mode, or only edttake's ``MFRATE``?
 - Are ``exposuretime``, ``emgain`` and ``shutter`` accepted while acquiring?
+
+Round 1 results (2026-12-04)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Stopped at the first stream, with the camera warm, cap on, shutter closed and EM gain never
+written; the camera never acquired.
+
+- **SDK start in serial-only mode: no.** ``ncCamStart`` still starts the SDK's own grab
+  pipeline and segfaults in libnuvu (``Tap::start`` in ``pipeline_begin::startTap``) before
+  any start command reaches the camera. The unit then killed edttake and restarted the
+  daemon, as designed.
+- **edttake beside the SDK: no.** The SDK's connect maps DMA buffers on the channel; edttake
+  then fails with "Unable to configure ring buffer" and the kernel logs ``map_buffer: DMA ID
+  already set to something different``.
+- **Stream geometry** (``status.py``): grabber buffer 256 bytes x 134 lines, data region
+  (0, 4, 128, 130), 16-bit pixels, 1 tap, default Camera Link mode. edttake read 128x134
+  16-bit from the board, so the stream would be the grabber buffer size, with no EDT config
+  of its own.
+- **KillMode** is ``mixed``. The other questions are still open.
+
+Two ways forward, to choose before the next round:
+
+- The SDK's intended route: CommType ``NC_SERIAL_IO`` through Nuvu's ``nc_grab_serial``
+  plugin, which configures the camera while another program takes the frames (SDK guide
+  7.1.2.4). The plugin is not in the 4.12.0 bundle; it has to come from Nuvu.
+- No SDK while streaming: send the camera's ASCII commands over Camera Link serial with
+  libpdv while edttake owns the DMA, as SCExAO's public camstack does for KalAO's HNü 128
+  (``camstack/cams/nuvu.py``). The camera speaks the same CCCPv3 command shell; the SDK's
+  checks (EM gain, temperatures) would then have to live in the driver.
 
 Phase 3
 -------
@@ -524,8 +560,8 @@ Kept on the workstation, under ``~/sight-dev/``:
 Known issues and watch items
 ============================
 
-- **Channel 1 serial noise.** With the camera off, ``pdv0_1`` delivers about 11 kB/s of
-  garbage; channels 0 and 2 are silent. SDK 4.12.0 handles it (connect fails in 6.6 s,
+- **Channel 1 serial noise.** With the camera off, ``pdv0_1`` delivered about 11 kB/s of
+  garbage on 2026-11-03 and nothing on 2026-12-04; channels 0 and 2 are silent. SDK 4.12.0 handles it (connect fails in 6.6 s,
   enumeration returns in about 10 s). libpdv may print "Got ACK; command succeeded." when a
   noise byte happens to be an ACK; that is not a camera.
 - **libnuvu must load before numpy.** libnuvu carries a static libstdc++; loaded after the
@@ -562,3 +598,18 @@ Known issues and watch items
   current folder when run by hand; ``status.py`` and NuPixel still use ``~/.nuvu/Logs``.
   Without it the unit's ``ProtectHome`` makes every camera open fail with
   ``NC_ERROR_FAILED_TO_MAKE_DIR`` (5001), found in Phase 1b on 2026-12-04.
+- **Streaming crashes the daemon** (2026-12-04): see the warning at the top and
+  `Phase 2b`_. A crash leaves ``nuvu_frame`` behind with 0 frames; clear it with
+  ``streamcleanup``.
+- **The safe state reports "incomplete" on every warm camera.** It writes the calibrated EM
+  gain minimum, which the camera refuses above -30 °C (``NC_ERROR_COM_CMD_RET``). Nothing is
+  amplified, but the reply would hide a real failure. To fix in the daemon.
+- **``emgain`` reads the SDK's cached value** (0), not the camera (1, as ``status.py``
+  reads it). To fix in the daemon.
+- **``streamstatus`` says ok for a stream whose writer is dead**; check
+  ``pgrep -a edttake`` too. To fix in the daemon.
+- **Reboot pending since 2026-11-24** (``/var/run/reboot-required``: generic 7.0.0-43/44
+  kernels, libc6), and ``GRUB_DEFAULT=0`` may boot a generic kernel instead of
+  ``7.0.0-38-realtime``. The patched EDT module was reloaded from a rebuilt initramfs on
+  2026-12-04; that it loads at boot is unproven. Check GRUB before rebooting, then the
+  module's ``srcversion``.
