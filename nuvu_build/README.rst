@@ -307,32 +307,39 @@ checkout, in ``/opt/edttake``, owned by the daemons' user as ``/opt/sight/app`` 
 
    * - Path
      - What
-   * - ``/opt/edttake/src``
-     - The private checkout, pulled by hand
+   * - ``/opt/edttake/src/interfaces/edt``
+     - The grabber's source: only this folder of the private source the SCExAO team shared
    * - ``/opt/edttake/bin/hwacq-edttake``
      - What the daemon runs (``grabber.executable`` in ``sgwfs_nuvu.yaml``)
    * - ``/opt/edttake/bin/hwacq-edttake.source``
-     - The checkout's commit it was built from
+     - Checksums of the source it was built from
 
-Once per host, with sudo, then as ``hespy`` with your own credentials for the private
-repository:
+Once per host, with sudo:
 
 .. code-block:: bash
 
    sudo install -d -o hespy -g sight-ops -m 2775 /opt/edttake
-   git clone <hwacq-edttake repository> /opt/edttake/src
 
-Build and install, and again after every pull of the checkout:
+Then, from the workstation that holds the private source, copy its ``interfaces/edt``
+folder and nothing else of it, into a folder only the daemons' user and ``sight-ops`` can
+read:
+
+.. code-block:: bash
+
+   ssh sight-rtc install -d -m 2750 /opt/edttake/src /opt/edttake/src/interfaces
+   rsync -rlt <private source>/interfaces/edt/ sight-rtc:/opt/edttake/src/interfaces/edt/
+
+Build and install on the RTC, and again after every new copy of the source:
 
 .. code-block:: bash
 
    /opt/sight/app/nuvu_build/install_edttake.sh
 
-The script runs the checkout's ``interfaces/edt/install.sh`` against the MILK the daemon
-reads with (``/usr/local/milk``, no CUDA, so the stream is on the CPU; source in
-``~/new_cacao/milk``, or set ``MILK_ROOT``). It then installs the executable by rename, so a
-running grabber is not disturbed, and checks that it finds its libraries without
-``LD_LIBRARY_PATH``, as it must under the unit. The unit's ``ProtectHome`` is why nothing
+The script runs the source's own ``interfaces/edt/install.sh`` against the MILK the daemon
+reads with (``/usr/local/milk``, no CUDA, so the stream is on the CPU), using the
+ImageStreamIO headers installed with that library. It then checks that the executable finds
+its libraries without ``LD_LIBRARY_PATH``, as it must under the unit, and installs it by
+rename, so a running grabber is not disturbed. The unit's ``ProtectHome`` is why nothing
 here lives in ``/home``.
 
 ----
