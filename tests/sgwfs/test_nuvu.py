@@ -1,18 +1,25 @@
 """Tests for the Nuvu camera daemon, run against the bring-up harness's fake SDK."""
 # pylint: disable=redefined-outer-name
+import os
+import pathlib
 import re
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
 import pytest
+import yaml
 from fake_sdk import SHUTTER_CLOSE, FakeSdk
 from keyword_client import Started, get, keywords, put, wait_for
 from libby.keyword import Keyword
+from nuvu import NuvuCamera
+from nuvu.nuvu_camera import SDK_LOG_DIR_ENV
 
 FAST_POLL_S = 0.01
 STILL_COLD_C = -70.0
 NOW_SAFE_C = -55.0
+REPO_DIR = pathlib.Path(__file__).resolve().parents[2]
+SHIPPED_CONFIG = REPO_DIR / "config" / "sgwfs" / "sgwfs_nuvu.yaml"
 
 
 def test_start_connects_and_reports_identity(started: Started) -> None:
@@ -58,6 +65,28 @@ def test_bad_hardware_config_stops_start(make_daemon: Callable[[dict[str, Any]],
     nuvu_config["hardware"]["em_gain"]["maximum"] = 10
     with pytest.raises(ValueError, match="unknown key em_gain.maximum"):
         make_daemon(nuvu_config).on_start()
+
+
+def test_sdk_logs_go_to_the_configured_folder(make_daemon: Callable[[dict[str, Any]], Any],
+                                              nuvu_config: dict[str, Any],
+                                              tmp_path: pathlib.Path,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """hardware.sdk.log_dir is made in the working directory and handed to the SDK."""
+    monkeypatch.delenv(SDK_LOG_DIR_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    nuvu_config["hardware"]["sdk"] = {"log_dir": "nuvu_sdk"}
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    assert daemon.camera.is_connected()
+    assert os.environ[SDK_LOG_DIR_ENV] == str((tmp_path / "nuvu_sdk").resolve())
+
+
+def test_shipped_config_is_accepted_by_the_driver() -> None:
+    """The hardware section sight deploys parses with the pinned driver."""
+    config = yaml.safe_load(SHIPPED_CONFIG.read_text(encoding="utf-8"))
+    camera = NuvuCamera.from_settings(config["hardware"], log=False, source=str(SHIPPED_CONFIG))
+    assert camera.sdk_log_dir == "nuvu_sdk"
+    assert camera.expected_serial == "SN06283454"
 
 
 def test_wrong_camera_stays_disconnected(make_daemon: Callable[[dict[str, Any]], Any],
