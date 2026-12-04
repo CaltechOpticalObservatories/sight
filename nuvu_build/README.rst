@@ -287,10 +287,19 @@ Build the tools on the RTC:
 Frame grabber
 -------------
 
-The daemon runs ``hwacq-edttake`` as the only writer of the ``nuvu_frame`` stream. It is
-the SCExAO project's EDT frame grabber, which we use with thanks. Its source is private, so
-it never enters this repository: it lives beside the sight checkout, in ``/opt/edttake``,
-owned by the daemons' user as ``/opt/sight/app`` is.
+The daemon runs ``hwacq-edttake`` as the only writer of the ``nuvu_frame`` stream.
+
+.. note::
+
+   ``hwacq-edttake`` is the work of the SCExAO team (Subaru Coronagraphic Extreme Adaptive
+   Optics, Subaru Telescope). It is the camera acquisition program they run on their own EDT
+   frame grabbers, and they shared it with us. Every frame SIGHT's Nuvu wavefront sensor
+   delivers passes through it: taking each frame off the board, writing it into the
+   stream, and measuring the frame rate (``MFRATE``) are its work. We are grateful to them
+   for it.
+
+Its source is private, so it never enters this repository: it lives beside the sight
+checkout, in ``/opt/edttake``, owned by the daemons' user as ``/opt/sight/app`` is.
 
 .. list-table::
    :header-rows: 1
@@ -373,7 +382,7 @@ Run with the camera off.
      - "Found 0 camera(s)" in about 10 s, no hang
    * - ``./run.sh status.py``
      - "no camera found", exit 1, no traceback
-   * - ``ldd /usr/local/bin/hwacq-edttake | grep ImageStreamIO``
+   * - ``ldd /opt/edttake/bin/hwacq-edttake | grep ImageStreamIO``
      - ``/usr/local/milk/lib/libImageStreamIO.so``
    * - ``head -2`` of the newest ``~/.nuvu/Logs/nc_driver/ncLogFile_*``
      - ``NUVU CAMERAS SDK 4.12.0 LOG`` and ``--- EPISODE 1 ---`` (missing

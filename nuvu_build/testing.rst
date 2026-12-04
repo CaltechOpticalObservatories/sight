@@ -36,7 +36,7 @@ At a glance
    * - Driver
      - ``nuvu``, the submodule ``src/sight/driver/nuvu`` of the deployed checkout ``/opt/sight/app``
    * - Frames
-     - ``nuvu_frame`` in ``/milk/shm``, written only by ``/opt/edttake/bin/hwacq-edttake``: 2-D uint16 at the grabber buffer size, edttake's keywords (``MFRATE`` measured rate)
+     - ``nuvu_frame`` in ``/milk/shm``, written only by ``/opt/edttake/bin/hwacq-edttake`` (the SCExAO team's grabber, see ``README.rst``): 2-D uint16 at the grabber buffer size, edttake's keywords (``MFRATE`` measured rate)
    * - Control
      - ``libby show|modify|waitfor sgwfs.nuvu.<keyword>``; ``sight start|stop|status|logs sgwfs_nuvu``
    * - Readout mode
