@@ -790,8 +790,8 @@ wheels = [
 
 [[package]]
 name = "instrumentctl"
-version = "0.3.1.dev9+g2f8e997"
-source = { git = "https://github.com/CaltechOpticalObservatories/instrumentctl.git#2f8e99774033f8d7f58738b0ffce5204ee3169d0" }
+version = "0.4.1.dev2+ge7e1d27"
+source = { git = "https://github.com/CaltechOpticalObservatories/instrumentctl.git#e7e1d2722556a95798d57969d5f8975afccfbd87" }
 dependencies = [
     { name = "pyyaml" },
 ]
