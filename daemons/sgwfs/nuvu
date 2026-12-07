@@ -497,8 +497,10 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         registry = self.keyword_registry
         registry.string("streamstatus",
                         getter=self._stream_status,
-                        description="Frame stream: 'ok: <size>, <frames>, <writer>', 'missing', "
-                                    "'incompatible: <reason>' or 'unavailable: <reason>'.")
+                        description="Frame stream: 'ok: <size>, <frames>, <writer>' while the "
+                                    "grabber writes it, 'idle: <size>, <frames>, no writer', "
+                                    "'missing', 'incompatible: <reason>' or "
+                                    "'unavailable: <reason>'.")
         registry.string("imageregion",
                         getter=self._image_region,
                         description="Where the image sits in each stream frame, as "
@@ -518,7 +520,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         return VALUE_SEPARATOR.join(str(value) for value in region)
 
     def _stream_status(self) -> str:
-        return self.grabber.stream.status(self._grabber_shape() if self._connected() else None)
+        return self.grabber.status(self._grabber_shape() if self._connected() else None)
 
     def _cleanup_stream(self) -> None:
         if self.grabber.running:

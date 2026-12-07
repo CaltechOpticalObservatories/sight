@@ -284,12 +284,25 @@ def test_streamstatus(started: Started, milk_library: ctypes.CDLL) -> None:
     name = _stream_name(daemon)
     assert get(kws["streamstatus"]) == "missing"
     create_stream(milk_library, name, FRAME_SHAPE)
-    assert get(kws["streamstatus"]) == (f"ok: {FRAME_SHAPE[1]}x{FRAME_SHAPE[0]} uint16, 0 frames, "
-                                        f"written by pid {os.getpid()}")
+    assert get(kws["streamstatus"]) == (f"idle: {FRAME_SHAPE[1]}x{FRAME_SHAPE[0]} uint16, "
+                                        "0 frames, no writer")
     create_stream(milk_library, name, HALF_FRAME)
     assert get(kws["streamstatus"]).startswith("incompatible: 64x64, the camera gives 128x128")
     create_stream(milk_library, name, FRAME_SHAPE, datatype=INT16)
     assert get(kws["streamstatus"]) == "incompatible: not a 2-D uint16 stream"
+
+
+@pytest.mark.usefixtures("milk_library")
+def test_streamstatus_names_the_running_grabber(started: Started,
+                                                grabber_log: pathlib.Path) -> None:
+    """streamstatus is ok only while the grabber writes; the stream it leaves is idle."""
+    _, kws = started
+    size = f"{FRAME_SHAPE[1]}x{FRAME_SHAPE[0]} uint16, 0 frames"
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    assert get(kws["streamstatus"]) == f"ok: {size}, written by pid {_grabber_pid(grabber_log)}"
+    assert put(kws["isstreaming"], False)["ok"]
+    assert get(kws["streamstatus"]) == f"idle: {size}, no writer"
 
 
 def test_imageregion(started: Started, fake_sdk: FakeSdk) -> None:
