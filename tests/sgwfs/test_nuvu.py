@@ -1,5 +1,6 @@
 """Tests for the Nuvu camera daemon, run against the bring-up harness's fake SDK."""
 # pylint: disable=redefined-outer-name
+import logging
 import os
 import pathlib
 import re
@@ -29,6 +30,22 @@ def test_start_connects_and_reports_identity(started: Started) -> None:
     assert get(kws["serialnumber"]) == "SN06283454"
     assert get(kws["model"]) == "HNu128"
     assert get(kws["detector"]) == "CCD60"
+
+
+def test_driver_logs_only_into_the_daemon_log(make_daemon: Callable[[dict[str, Any]], Any],
+                                              nuvu_config: dict[str, Any],
+                                              tmp_path: pathlib.Path,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver gets no console or file handler of its own, so it writes no log file."""
+    working = tmp_path / "working"
+    working.mkdir()
+    monkeypatch.chdir(working)
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    handlers = daemon.camera.logger.handlers
+    assert handlers and all(isinstance(handler, logging.NullHandler) for handler in handlers)
+    assert daemon.camera.logger.parent is daemon.logger
+    assert not list(working.iterdir())
 
 
 def test_temperatures(started: Started) -> None:

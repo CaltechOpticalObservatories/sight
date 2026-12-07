@@ -14,7 +14,7 @@ dependencies = [
     # Message transport between the daemons, the sequencer and the GUIs
     # (non real time; the real-time loop is CACAO's)
     "libby[influxdb,otel]@git+https://github.com/CaltechOpticalObservatories/libby.git@libby-0.4.2",
-    "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1",
+    "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.2",
     # The `sight` operator command (deploy, start, stop, logs, doctor, ...);
     # uv.lock records the exact commit
     "instrumentctl@git+https://github.com/CaltechOpticalObservatories/instrumentctl.git",
@@ -92,8 +92,8 @@ members = [
 ]
 
 [tool.uv]
-# The drivers all pin hardware_device_base to v1.0.1 today; the override keeps
-# the resolve working if one of them drifts, since uv allows one URL per package.
+# The drivers pin hardware_device_base to v1.0.1 or v1.0.2; the override gives
+# them all v1.0.2, since uv allows one URL per package.
 override-dependencies = [
-    "hardware_device_base @ git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1",
+    "hardware_device_base @ git+https://github.com/COO-Utilities/hardware_device_base@v1.0.2",
 ]
