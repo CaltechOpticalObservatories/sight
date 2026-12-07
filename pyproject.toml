@@ -47,8 +47,8 @@ namespaces = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The daemon scripts in daemons/ are not a package; tests import them from here.
-# tests/sgwfs holds the fake camera SDK the Nuvu tests share
-pythonpath = ["daemons/sgpower", "daemons/sgwfs", "tests/sgwfs"]
+# tests/sgwfs and tests/sgdm hold the fake SDKs and keyword helpers the daemon tests share
+pythonpath = ["daemons/sgdm", "daemons/sgpower", "daemons/sgwfs", "tests/sgdm", "tests/sgwfs"]
 
 [tool.pylint.main]
 # The driver packages live in git submodules that the lint job does not check
@@ -71,7 +71,7 @@ ignored-modules = [
     "yaml",
 ]
 # Daemon scripts import their shared base from the same directory
-init-hook = "import sys; sys.path[:0] = ['daemons/sgpower', 'daemons/sgwfs', 'tests/sgwfs']"
+init-hook = "import sys; sys.path[:0] = ['daemons/sgdm', 'daemons/sgpower', 'daemons/sgwfs', 'tests/sgdm', 'tests/sgwfs']"
 
 [tool.pylint.format]
 max-line-length = 100

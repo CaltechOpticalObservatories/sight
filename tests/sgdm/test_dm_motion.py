@@ -1,0 +1,85 @@
+"""Tests for the DM daemon's guard, ramp and command history."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from bmc_dm import ActuatorMap, FloatArray
+from dm_motion import Checked, MotionLimits, check, max_neighbor_step, ramp, record
+
+KILO = ActuatorMap.circular(28)
+LIMITS = MotionLimits(max_neighbor_step=0.15, ramp_step=0.05, dwell_s=0.0)
+SOFT_LIMITS = (0.0, 0.98)
+
+
+def _poke(value: float) -> FloatArray:
+    """One actuator in the middle of the grid at value, the rest at zero."""
+    surface = np.zeros(KILO.shape)
+    surface[14, 14] = value
+    return KILO.to_vector(surface)
+
+
+def test_neighbor_step_of_a_poke_and_a_piston() -> None:
+    """A lone actuator steps from its neighbors; a piston has no step at all."""
+    assert max_neighbor_step(KILO, _poke(0.2)) == pytest.approx(0.2)
+    assert max_neighbor_step(KILO, np.full(648, 0.5)) == 0.0
+
+
+def test_check_clips_then_guards() -> None:
+    """Out-of-range values are clipped and counted; the guard looks at the clipped command."""
+    checked = check(KILO, np.full(648, 1.2), SOFT_LIMITS, LIMITS)
+    assert checked.clipped == 648 and np.all(checked.vector == 0.98)
+    # 0.5 above its neighbors, but clipping to 0.98 leaves 0.1 above a 0.88 piston
+    shaped = np.full(648, 0.88) + _poke(0.5)
+    assert check(KILO, shaped, SOFT_LIMITS, LIMITS).neighbor_step == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize(("vector", "message"), [
+    (_poke(0.2), "exceeds maxneighborstep 0.15"),
+    (np.where(np.arange(648) == 3, np.nan, 0.0), "NaN"),
+])
+def test_check_refuses(vector: FloatArray, message: str) -> None:
+    """Too sharp a step or a value that is not finite is refused."""
+    with pytest.raises(ValueError, match=message):
+        check(KILO, vector, SOFT_LIMITS, LIMITS)
+
+
+def test_ramp_steps_are_small_and_end_on_the_target() -> None:
+    """No actuator moves by more than the step, and the last command is the target."""
+    start, target = np.zeros(648), np.linspace(0.0, 0.56, 648)
+    steps = ramp(start, target, 0.05)
+    assert len(steps) == 12
+    changes = np.abs(np.diff([start, *steps], axis=0))
+    assert changes.max() <= 0.05 + 1e-12
+    assert steps[-1] is target
+    assert ramp(target, target, 0.05) == [target]
+
+
+def test_ramp_steps_pass_the_guard_when_both_ends_do() -> None:
+    """Every step lies between two shapes that pass, so it passes too."""
+    start, target = np.full(648, 0.3) + _poke(0.14), np.full(648, 0.6) - _poke(0.14)
+    for step in ramp(start, target, 0.05):
+        assert max_neighbor_step(KILO, step) <= 0.14 + 1e-12
+
+
+@pytest.mark.parametrize(("values", "message"), [
+    ((0.0, 0.05, 0.01), "max_neighbor_step"),
+    ((0.15, 1.5, 0.01), "max_step"),
+    ((0.15, 0.05, -1.0), "dwell_s"),
+])
+def test_bad_limits(values: tuple[float, float, float], message: str) -> None:
+    """Guard and ramp settings outside their ranges are refused."""
+    with pytest.raises(ValueError, match=message):
+        MotionLimits(*values)
+
+
+def test_history_appends_a_line_per_command(tmp_path: Path) -> None:
+    """Each command is one JSON line with every value, in a daily file."""
+    checked = Checked(np.full(648, 0.25), clipped=3, neighbor_step=0.0)
+    record(tmp_path / "history", "flat inst", "", checked)
+    entry = record(tmp_path / "history", "zero", "before alignment", checked)
+    (path,) = (tmp_path / "history").glob("commands_*.jsonl")
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [line["description"] for line in lines] == ["flat inst", "zero"]
+    assert lines[1] == {"time": entry.time, "description": "zero", "note": "before alignment",
+                        "clipped": 3, "values": [0.25] * 648}
