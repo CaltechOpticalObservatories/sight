@@ -11,7 +11,15 @@ SIGHT_ACTUATORS = 648
 def fake_bmc() -> SimpleNamespace:
     """Return a bmc module whose BmcDm is one mock device: every call succeeds and is recorded"""
     device = MagicMock()
-    for call in ("set_profiles_path", "set_maps_path", "open_dm", "send_data", "close_dm"):
+    for call in (
+        "set_profiles_path",
+        "set_maps_path",
+        "set_calibrations_path",
+        "set_device_id",
+        "open_dm",
+        "send_data",
+        "close_dm",
+    ):
         getattr(device, call).return_value = NO_ERR
     device.num_actuators.return_value = SIGHT_ACTUATORS
     device.get_actuator_data.return_value = [0.0] * SIGHT_ACTUATORS

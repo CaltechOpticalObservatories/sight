@@ -49,3 +49,14 @@ def test_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert card_status.main(["--label", "boxon", "--compare", "boxoff"]) == 0
     (report,) = bringup.LOGS_DIR.glob("card_boxon_*.json")
     assert "hv.hv_on: False -> True" in json.loads(report.read_text(encoding="utf-8"))["changes"]
+
+
+def test_compare_matches_the_label_exactly() -> None:
+    """A label's reports never include those of a longer label that starts with it"""
+    bringup.LOGS_DIR.mkdir(parents=True)
+    for name in ("card_boxoff_20261130T010000Z", "card_boxoff_old_20261130T020000Z"):
+        (bringup.LOGS_DIR / f"{name}.json").write_text("{}", encoding="utf-8")
+    assert [path.name for path in card_status.reports("boxoff")] == [
+        "card_boxoff_20261130T010000Z.json"
+    ]
+    assert not card_status.reports("box")

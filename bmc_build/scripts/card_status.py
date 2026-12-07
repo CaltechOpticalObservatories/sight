@@ -22,6 +22,8 @@ LTEST: Final = Path("/opt/Boston Micromachines/sys/bin/bmc_ltest")
 # The only arguments ever passed: board 0, read-only info
 LTEST_ARGS: Final = ("-b", "0", "-i")
 LTEST_TIMEOUT_S: Final = 10.0
+# The UTC stamp bringup.finish() puts in every report's name
+REPORT_TIME: Final = r"\d{8}T\d{6}Z"
 # BMC's design ID, the top 16 bits of the hardware revision register
 DESIGN_ID: Final = "v2000"
 # Status register bits, least significant first (bmc_mdlib.h); the SFP module is present
@@ -95,6 +97,14 @@ def changes(before: dict[str, object], after: dict[str, object]) -> list[str]:
     ]
 
 
+def reports(label: str) -> list[Path]:
+    """Return label's reports, oldest first; boxoff never matches boxoff_old's"""
+    pattern = re.compile(rf"card_{re.escape(label)}_{REPORT_TIME}\.json")
+    return sorted(
+        path for path in bringup.LOGS_DIR.glob("card_*.json") if pattern.fullmatch(path.name)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Read the card (and again cycles times), check it, compare and report"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -105,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     if not LTEST.is_file():
         print(f"card_status: bmc_ltest is not installed at {LTEST}", flush=True)
         return 1
-    baselines = sorted(bringup.LOGS_DIR.glob(f"card_{args.compare}_*.json")) if args.compare else []
+    baselines = reports(args.compare) if args.compare else []
     if args.compare and not baselines:
         print(f"card_status: no card_{args.compare} report to compare with", flush=True)
         return 1

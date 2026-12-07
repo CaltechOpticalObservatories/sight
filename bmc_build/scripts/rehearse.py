@@ -17,6 +17,7 @@ from bmc_dm import ActuatorMap, BmcDmController, DMError, MirrorState, actuators
 SDK_VERSION: Final = "4.1.3"
 SIGHT_SIDE: Final = 28
 MISSING_SERIAL: Final = "NOPROFILE00"
+PCIE_CARD: Final = 1
 # Nearest the center of the 28 x 28 grid (13.5, 13.5), the lowest index of the four
 CENTER_ACTUATOR: Final = 309
 FIRST_MOTION: Final = (0.05, 0.1, 0.2, 0.3)
@@ -104,12 +105,27 @@ def flats_and_routines() -> None:
         expect(dm.status_report().mirror_state is MirrorState.HOLDING, "restore() sent nothing")
 
 
+def real_config() -> str:
+    """Load the hardware config with BMC's real profile and return a summary of it"""
+    config = bringup.load_config(hardware=True)
+    profile = config.profile
+    if profile is None:
+        raise CheckFailed("the hardware config has no profile")
+    expect(config.pcie_card == PCIE_CARD, f"pcie_card is {config.pcie_card}, not {PCIE_CARD}")
+    return (
+        f"{config.serial_number}: type {profile.driver_type}, maxv {profile.number('maxv')}, "
+        f"vlim {profile.number('vlim')}, map {profile.entries.get('map')}, "
+        f"card {config.pcie_card}, limits {config.soft_limits}"
+    )
+
+
 def main() -> int:
-    """Check the SDK, run the rehearsal and report"""
+    """Check the SDK and the real config, run the rehearsal and report"""
     version = bmc.BmcDm().version_string()
     print(f"rehearse: SDK {version!r} from {bmc.__file__}", flush=True)
     problems = [] if SDK_VERSION in version else [f"SDK version is not {SDK_VERSION}"]
     try:
+        print(f"rehearse: config {real_config()}", flush=True)
         first_motion()
         flats_and_routines()
     except (CheckFailed, bringup.RefusedStep, DMError, ValueError) as error:

@@ -1,5 +1,4 @@
 # Tool settings for the BMC DM bring-up scripts and tests; this folder is not a package
-# and is deployed to ~hespy/software/bmc_build on the RTC
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

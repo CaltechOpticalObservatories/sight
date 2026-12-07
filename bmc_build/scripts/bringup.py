@@ -22,12 +22,14 @@ from bmc_dm import BmcDmController, DMConfig
 from numpy.typing import ArrayLike
 
 BUILD_DIR: Final = Path(__file__).resolve().parents[1]
-BUNDLE: Final = BUILD_DIR / "bundle" / "bringup.toml"
+# The sight repository's bmc_dm submodule; its Sight config holds BMC's profile, map and flats
+DRIVER_DIR: Final = BUILD_DIR.parent / "src" / "sight" / "driver" / "bmc_dm"
+BUNDLE: Final = DRIVER_DIR / "configs" / "sight" / "bringup.toml"
 LOGS_DIR: Final = BUILD_DIR / "logs"
 DUMMY_DIR: Final = BUILD_DIR / "dummy"
 DUMMY_SERIAL: Final = "DUMMY000648"
-# Highest soft maximum a step may set: the one in bmc_dm's configs/sight bundle
-SIGHT_MAXIMUM: Final = 0.8
+# Highest soft maximum a step may set: the one in configs/sight/sight.toml
+SIGHT_MAXIMUM: Final = 0.98
 # Profile for the SDK's dummy driver; test use only, never put it in the SDK's Profiles
 _DUMMY_PROFILE: Final = (
     "type=2",
@@ -56,7 +58,8 @@ def load_config(*, hardware: bool, maximum: float | None = None) -> DMConfig:
     """Load the bring-up bundle, set up for the dummy driver unless hardware
 
     :param maximum: soft maximum for this step instead of the bundle's
-    :raises RefusedStep: if maximum passes SIGHT_MAXIMUM or an SDK folder is missing
+    :raises RefusedStep: if maximum passes SIGHT_MAXIMUM
+    :raises ConfigError: if the bundle, an SDK folder or BMC's profile is invalid
     """
     config = DMConfig.load(BUNDLE)
     if maximum is not None:
@@ -73,14 +76,11 @@ def load_config(*, hardware: bool, maximum: float | None = None) -> DMConfig:
             config,
             serial_number=DUMMY_SERIAL,
             sdk_profiles_path=profiles,
-            sdk_maps_path=None,
+            sdk_maps_path=profiles,
+            sdk_calibrations_path=profiles,
             logfile=str(LOGS_DIR / "bmc_dm_dummy"),
             last_command_path=DUMMY_DIR / "last_command.npy",
         )
-    for folder in (config.sdk_profiles_path, config.sdk_maps_path):
-        # The SDK silently falls back to its default folders when a path does not exist
-        if folder is not None and not folder.is_dir():
-            raise RefusedStep(f"SDK folder {folder} does not exist")
     return config
 
 

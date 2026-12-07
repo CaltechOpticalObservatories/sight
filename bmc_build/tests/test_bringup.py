@@ -4,11 +4,10 @@ import os
 import signal
 from unittest.mock import MagicMock
 
-import audit_profile
 import bringup
 import numpy as np
 import pytest
-from bmc_dm import BmcDmController, actuators
+from bmc_dm import BmcDmController, ConfigError, DriverType, Profile, actuators
 
 CAP = 0.3
 
@@ -24,7 +23,7 @@ def test_dummy_mode_never_uses_the_real_profile() -> None:
     assert config.serial_number == bringup.DUMMY_SERIAL
     assert config.sdk_profiles_path is not None
     profile = config.sdk_profiles_path / f"{bringup.DUMMY_SERIAL}.dm"
-    assert audit_profile.decode(profile)["type"] == "2"
+    assert Profile.read(profile).driver_type == DriverType.DUMMY
     assert bringup.load_config(hardware=True).serial_number == "30CW009#052"
 
 
@@ -36,9 +35,9 @@ def test_unsafe_configs_are_refused(monkeypatch: pytest.MonkeyPatch, sdk: MagicM
     with pytest.raises(bringup.RefusedStep, match="tmux"), bringup.session(hardware=True):
         pass
     sdk.open_dm.assert_not_called()
-    with bringup.BUNDLE.open("a", encoding="utf-8") as toml:
-        toml.write('\n[sdk]\nprofiles_path = "missing"\n')
-    with pytest.raises(bringup.RefusedStep, match="does not exist"):
+    toml = bringup.BUNDLE.read_text(encoding="utf-8")
+    bringup.BUNDLE.write_text(toml.replace("[sdk]", '[sdk]\nprofiles_path = "missing"'))
+    with pytest.raises(ConfigError, match="does not exist"):
         bringup.load_config(hardware=True)
 
 
