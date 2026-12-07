@@ -344,7 +344,7 @@ The first frames, and the questions the code cannot settle. Build and install
 .. code-block:: bash
 
    libby modify --timeout 60 sgwfs.nuvu.isconnected true
-   libby show sgwfs.nuvu.streamstatus             # missing, or incompatible from an old run
+   libby show sgwfs.nuvu.streamstatus             # missing, or idle or incompatible from an old run
    libby modify sgwfs.nuvu.shutter close
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus             # ok: <width>x<height> uint16, frames rising
@@ -606,8 +606,6 @@ Known issues and watch items
   amplified, but the reply would hide a real failure. To fix in the daemon.
 - **``emgain`` reads the SDK's cached value** (0), not the camera (1, as ``status.py``
   reads it). To fix in the daemon.
-- **``streamstatus`` says ok for a stream whose writer is dead**; check
-  ``pgrep -a edttake`` too. To fix in the daemon.
 - **Reboot pending since 2026-11-24** (``/var/run/reboot-required``: generic 7.0.0-43/44
   kernels, libc6), and ``GRUB_DEFAULT=0`` may boot a generic kernel instead of
   ``7.0.0-38-realtime``. The patched EDT module was reloaded from a rebuilt initramfs on

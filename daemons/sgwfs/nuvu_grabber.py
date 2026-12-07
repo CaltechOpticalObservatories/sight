@@ -163,8 +163,11 @@ class StreamFile:
             self.unavailable = f"cannot load {library_path}: {error}"
             logger.error("Frame stream unavailable: %s", self.unavailable)
 
-    def status(self, shape: Shape | None) -> str:
-        """Describe the stream: ok, missing, incompatible or unavailable, with details."""
+    def status(self, shape: Shape | None, writer: int | None) -> str:
+        """Describe the stream: ok, idle, missing, incompatible or unavailable, with details.
+
+        :param writer: pid of the grabber writing the stream, or None when none runs
+        """
         if self.misplaced:
             return f"unavailable: {self.misplaced}"
         if self._library is None:
@@ -174,8 +177,12 @@ class StreamFile:
             return MISSING
         if (problem := _mismatch(metadata, shape)) is not None:
             return f"incompatible: {problem}"
-        return (f"ok: {_size(_found(metadata))} uint16, {metadata.cnt0} frames, "
-                f"written by pid {metadata.creatorPID}")
+        contents = f"{_size(_found(metadata))} uint16, {metadata.cnt0} frames"
+        # The stream's creator pid goes stale when a restarted grabber reuses it, and a
+        # stream outlives its grabber on purpose, so only the running grabber counts
+        if writer is None:
+            return f"idle: {contents}, no writer"
+        return f"ok: {contents}, written by pid {writer}"
 
     def fits(self, shape: Shape) -> bool:
         """True if the grabber can reuse the stream for frames of shape.
@@ -230,6 +237,18 @@ class Grabber:
     def running(self) -> bool:
         """True while the grabber process runs."""
         return self._run is not None and self._run.process.poll() is None
+
+    @property
+    def pid(self) -> int | None:
+        """The grabber's pid while it runs, else None."""
+        run = self._run
+        if run is None or run.process.poll() is not None:
+            return None
+        return run.process.pid
+
+    def status(self, shape: Shape | None) -> str:
+        """Describe the stream and whether this grabber is writing it (see StreamFile.status)."""
+        return self.stream.status(shape, self.pid)
 
     def failure_reason(self) -> str:
         """Return why the grabber stopped by itself, once its watcher has handled that."""
