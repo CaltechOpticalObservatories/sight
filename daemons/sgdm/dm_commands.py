@@ -68,16 +68,28 @@ def zernike_surface(actuator_map: ActuatorMap, terms: list[tuple[int, float]]) -
         ValueError: if a Noll index is below 1
         RuntimeError: if poppy, which builds the Zernikes, is not installed
     """
-    if min(noll for noll, _ in terms) < 1:
-        raise ValueError("Noll indices start at 1")
+    basis = zernikes(actuator_map, [noll for noll, _ in terms])
+    surface = np.zeros(actuator_map.shape)
+    for term, (_, amplitude) in zip(basis, terms, strict=True):
+        surface += amplitude * term
+    return surface
+
+
+def zernikes(actuator_map: ActuatorMap, nolls: list[int]) -> FloatArray:
+    """Return one Zernike surface per Noll index, every term but piston scaled to a
+    peak-to-valley of 1.
+
+    Raises:
+        ValueError: if there is no Noll index or one is below 1
+        RuntimeError: if poppy, which builds the Zernikes, is not installed
+    """
+    if not nolls or min(nolls) < 1:
+        raise ValueError(f"Noll indices start at 1, got {nolls}")
     try:
-        basis = bmc_dm.zernike_basis(actuator_map, max(noll for noll, _ in terms))
+        basis = bmc_dm.zernike_basis(actuator_map, max(nolls))
     except ImportError as error:
         raise RuntimeError("Zernikes need poppy; install sight with --extra zernike") from error
-    surface = np.zeros(actuator_map.shape)
-    for noll, amplitude in terms:
-        surface += amplitude * basis[noll - 1]
-    return surface
+    return np.asarray(basis[np.asarray(nolls) - 1], dtype=np.float64)
 
 
 def pattern_surface(actuator_map: ActuatorMap, name: str, amplitude: float,

@@ -12,6 +12,8 @@ maxneighborstep, and sent as a ramp of steps no larger than rampstep. zero, safe
 disconnect and service stop all ramp to zero; the SDK zeroes the mirror again as it closes.
 Each command is logged and appended to a daily history file. Shapes come from the driver's
 versioned shapes folder or from the daemon's own saved folder, where saveshape writes.
+Routines run in the background, every step checked before the first is sent; any other
+command stops them. The card and driver box status is read only while disconnected.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
@@ -42,8 +44,11 @@ from bmc_dm import (
     MirrorState,
     read_shape,
 )
+from dm_card import LTEST, LTEST_TIMEOUT_S, CardReader, CardStatus
 from dm_commands import parse_terms, pattern_surface, poke_surface, zernike_surface
 from dm_motion import Checked, MotionLimits, check, max_neighbor_step, ramp, record
+from dm_routines import Outcome, Routine, RoutineRunner
+from dm_routines import build as build_routine
 from dm_shapes import ShapeStore
 from libby.keyword import Field
 
@@ -92,6 +97,13 @@ def _path(value: Any, where: str) -> Path:
         raise TypeError(f"{where} must be a path, got {value!r}")
     path = Path(value).expanduser()
     return path if path.is_absolute() else REPO_DIR / path
+
+
+def _flag(value: Any, where: str) -> bool:
+    """Return value as a bool, or raise naming the config key."""
+    if not isinstance(value, bool):
+        raise TypeError(f"{where} must be true or false, got {value!r}")
+    return value
 
 
 def _pair(values: FloatArray, scale: float = 1.0) -> str:
@@ -166,6 +178,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._limits: MotionLimits | None = None
         self._history_dir: Path | None = None
         self._shapes: ShapeStore | None = None
+        self._routines: RoutineRunner | None = None
+        self._card: CardReader | None = None
         # A flat name or ZERO_BIAS, under poke, zernike and pattern
         self._bias = ZERO_BIAS
         # Serializes commands, ramps and connection changes; the last write wins
@@ -192,6 +206,16 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         """The versioned and saved shapes."""
         return _started(self._shapes, "shape store")
 
+    @property
+    def routines(self) -> RoutineRunner:
+        """The background routine runner."""
+        return _started(self._routines, "routine runner")
+
+    @property
+    def card(self) -> CardReader:
+        """How the card status is read."""
+        return _started(self._card, "card reader")
+
     def on_start(self) -> None:
         """Build the driver from config, register keywords, then connect without sending.
 
@@ -213,6 +237,14 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._shapes = ShapeStore(self._dm.actuator_map, self._dm.config.shapes_path,
                                   state_dir / SAVED_SHAPES_FOLDER)
         self._bias = self._dm.config.default_flat or ZERO_BIAS
+        self._routines = RoutineRunner(self.logger)
+        self._card = CardReader(
+            ltest=_path(self.get_config("card.ltest", str(LTEST)), "card.ltest"),
+            board=(self._dm.config.pcie_card or 1) - 1,
+            timeout_s=_number(self.get_config("card.timeout_s", LTEST_TIMEOUT_S),
+                              "card.timeout_s"),
+            while_connected=_flag(self.get_config("card.status_while_connected", False),
+                                  "card.status_while_connected"))
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_limit_keywords()
@@ -220,6 +252,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._register_command_keywords()
         self._register_shape_keywords()
         self._register_pattern_keywords()
+        self._register_routine_keywords()
+        self._register_card_keywords()
         self._register_report_keywords()
         self._register_interlock_keywords()
         try:
@@ -256,8 +290,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     def _register_daemon_keywords(self) -> None:
         registry = self.keyword_registry
         registry.bool("isconnected",
-                      getter=self._connected,
                       setter=self._set_connected,
+                      getter=self._connected,
                       timeout_s=CONNECT_TIMEOUT_S,
                       description="Daemon's connection to the mirror; write true to connect "
                                   "(nothing is sent), false to ramp to zero and disconnect.")
@@ -416,6 +450,49 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                       description="Ramp to the bias plus amplitude times one of the driver's "
                                   "patterns.")
 
+    def _register_routine_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.dict("routine",
+                      setter=self._start_routine,
+                      fields={"name": Field("string", description="flash_edge or turbulence"),
+                              "parameters": Field("any", required=False,
+                                                  description="flash_edge: amplitude, pause_s, "
+                                                              "iterations; turbulence: nolls, "
+                                                              "amplitudes, rate_hz, "
+                                                              "duration_s, seed")},
+                      timeout_s=COMMAND_TIMEOUT_S,
+                      description="Check every step of a routine on the bias, then run it in "
+                                  "the background; it ends back on the bias. Any other "
+                                  "command stops it.")
+        registry.trigger("routinestop",
+                         action=lambda: self._stop_routine("routinestop", return_to_bias=True),
+                         timeout_s=COMMAND_TIMEOUT_S,
+                         description="Stop the routine and ramp back to the bias it started "
+                                     "from.")
+        registry.string("routinestatus",
+                        getter=lambda: self.routines.status,
+                        description="'idle', 'running <name>: step i of n', 'done <name>', "
+                                    "'stopped <name> by <what>' or 'failed <name>: <why>'.")
+
+    def _register_card_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("cardstatus",
+                        getter=lambda: self._read_card().summary(),
+                        timeout_s=COMMAND_TIMEOUT_S,
+                        description="PCIe card and driver box status from bmc_ltest -i "
+                                    "(reads only): 'ok: ...' or 'problems: ...'. Refused while "
+                                    "connected unless card.status_while_connected is true.")
+        registry.bool("fiberlink",
+                      getter=self._fiber_link,
+                      timeout_s=COMMAND_TIMEOUT_S,
+                      description="Fiber link to the driver box up (channel and lane), from "
+                                  "bmc_ltest -i; refused while connected, as cardstatus.")
+        registry.bool("highvoltage",
+                      getter=lambda: self._read_card().flag("hv", "hv_on"),
+                      timeout_s=COMMAND_TIMEOUT_S,
+                      description="Driver box reports high voltage on, from bmc_ltest -i; "
+                                  "refused while connected, as cardstatus.")
+
     def _register_report_keywords(self) -> None:
         registry = self.keyword_registry
         registry.string("mirrorstate",
@@ -497,7 +574,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
 
     def _apply_flat(self, name: str) -> None:
         flat = self.dm.actuator_map.to_vector(self.dm.config.flats[name])
-        self._send(flat, LastCommand(f"flat {name}", flat=name))
+        self._command(flat, LastCommand(f"flat {name}", flat=name))
 
     def _flatten(self) -> None:
         name = self.dm.config.default_flat
@@ -513,8 +590,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
             surface = read_shape(path, self.dm.actuator_map)
         else:
             surface = self.shapes.read(value)
-        self._send(self.dm.actuator_map.to_vector(surface),
-                   LastCommand(f"shape {value}", shape=value))
+        self._command(self.dm.actuator_map.to_vector(surface),
+                      LastCommand(f"shape {value}", shape=value))
 
     def _apply_command(self, value: Mapping[str, Any]) -> None:
         actuator_map = self.dm.actuator_map
@@ -523,17 +600,19 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         else:
             vector = actuator_map.to_vector(_array(value["surface"], actuator_map.shape,
                                                    "surface"))
-        self._send(vector, LastCommand("command"), note=value.get("note", ""))
+        self._command(vector, LastCommand("command"), note=value.get("note", ""))
 
     def _apply_actuator(self, value: Mapping[str, Any]) -> None:
         index, amount = value["index"], value["value"]
         count = self.dm.actuator_map.num_actuators
         if not 0 <= index < count:
             raise ValueError(f"actuator {index} is not 0 to {count - 1}")
+        label = LastCommand(f"actuator {index} to {amount:.4f}")
+        self._stop_routine(label.description)
         with self._lock:
             target = self._mirror_vector().copy()
             target[index] = amount
-            self._send(target, LastCommand(f"actuator {index} to {amount:.4f}"))
+            self._send(target, label)
 
     def _check_bias(self, name: str) -> str | None:
         if name == ZERO_BIAS or name in self.dm.config.flats:
@@ -552,7 +631,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     def _apply_terms(self, text: str, what: str, build: SurfaceBuilder, keyword: str) -> None:
         bias, actuator_map = self._bias, self.dm.actuator_map
         surface = self._bias_surface() + build(actuator_map, parse_terms(text, what))
-        self._send(actuator_map.to_vector(surface), LastCommand(f"{keyword} {text} on {bias}"))
+        self._command(actuator_map.to_vector(surface), LastCommand(f"{keyword} {text} on {bias}"))
 
     def _apply_pattern(self, value: Mapping[str, Any]) -> None:
         name, amplitude = value["name"], value["amplitude"]
@@ -563,8 +642,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         surface = self._bias_surface() + pattern_surface(actuator_map, name, amplitude,
                                                          parameters)
         arguments = f" {parameters}" if parameters else ""
-        self._send(actuator_map.to_vector(surface),
-                   LastCommand(f"pattern {name} {amplitude}{arguments} on {bias}"))
+        self._command(actuator_map.to_vector(surface),
+                      LastCommand(f"pattern {name} {amplitude}{arguments} on {bias}"))
 
     def _save_shape(self, value: Mapping[str, Any]) -> None:
         with self._lock:
@@ -583,15 +662,92 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self.logger.info("Saved shape %s to %s", value["name"], path)
 
     def _zero(self) -> None:
-        self._send(np.zeros(self.dm.actuator_map.num_actuators), LastCommand("zero"))
+        self._command(np.zeros(self.dm.actuator_map.num_actuators), LastCommand("zero"))
 
     def _restore(self) -> None:
+        self._stop_routine("restore")
         with self._lock:
             self._send(self.dm.get_vector(), LastCommand("restore"))
 
-    def _send(self, target: FloatArray, label: LastCommand, note: str = "") -> None:
+    def _start_routine(self, value: Mapping[str, Any]) -> None:
+        parameters = value.get("parameters", {})
+        if not isinstance(parameters, dict):
+            raise TypeError(f"routine parameters must be a dict, got {parameters!r}")
+        self._stop_routine("a new routine")
+        with self._lock:
+            self._mirror_vector()
+            routine = build_routine(self.dm.actuator_map, self._bias_surface(), self._bias,
+                                    value["name"], parameters)
+            bias = self._check_routine(routine)
+            self._history(f"{routine.description}: started", "", bias)
+            self._last = LastCommand(routine.description)
+        # Started without the lock: a stop waiting for another routine holds the runner while
+        # that routine's step waits for the lock
+        self.routines.start(routine, finish=self._routine_finished,
+                            step=lambda vector: self._send(vector,
+                                                           LastCommand(routine.description),
+                                                           quiet=True))
+        self.logger.info("Started %s: %d steps, %.3f s each", routine.description,
+                         len(routine.steps), routine.hold_s)
+
+    def _check_routine(self, routine: Routine) -> Checked:
+        """Check the bias and every step before anything moves; return the checked bias.
+
+        Raises:
+            ValueError: naming the first step that is not finite or fails the guard
+        """
+        soft_limits, actuator_map = self.dm.config.soft_limits, self.dm.actuator_map
+        bias = check(actuator_map, routine.bias, soft_limits, self.limits)
+        clipped = 0
+        for index, step in enumerate(routine.steps, 1):
+            try:
+                clipped += bool(check(actuator_map, step, soft_limits, self.limits).clipped)
+            except ValueError as error:
+                raise ValueError(f"{routine.description}, step {index}: {error}") from error
+        if clipped:
+            self.logger.warning("%d of %d steps of %s are clipped to %s", clipped,
+                                len(routine.steps), routine.description, soft_limits)
+        return bias
+
+    def _routine_finished(self, routine: Routine, outcome: Outcome) -> None:
+        """Ramp back to the bias, or record where the mirror was left; runs on its thread."""
+        ending = outcome.describe(routine.name)
+        if outcome.return_to_bias:
+            self._send(routine.bias, LastCommand(f"{routine.description}: {ending}, back "
+                                                 "to the bias"))
+            return
+        with self._lock:
+            if self._connected():
+                self._history(f"{routine.description}: {ending}", "",
+                              check(self.dm.actuator_map, self._mirror_vector(),
+                                    self.dm.config.soft_limits, self.limits))
+
+    def _stop_routine(self, why: str, *, return_to_bias: bool = False) -> None:
+        """Stop a running routine; call without holding the lock, which its steps need."""
+        if self._routines is not None:
+            self._routines.stop(why, return_to_bias=return_to_bias)
+
+    def _read_card(self) -> CardStatus:
+        with self._lock:
+            if self._connected() and not self.card.while_connected:
+                raise RuntimeError("the card is read only while disconnected, until bring-up "
+                                   "shows bmc_ltest -i is safe beside an open SDK "
+                                   "(card.status_while_connected)")
+            return self.card.read()
+
+    def _fiber_link(self) -> bool:
+        status = self._read_card()
+        return status.flag("fiber", "channel_up") and status.flag("fiber", "lane_up")
+
+    def _command(self, target: FloatArray, label: LastCommand, note: str = "") -> None:
+        """Stop any routine, then send a command (see _send); the last write wins."""
+        self._stop_routine(label.description)
+        self._send(target, label, note)
+
+    def _send(self, target: FloatArray, label: LastCommand, note: str = "", *,
+              quiet: bool = False) -> None:
         """Check a command, ramp the mirror to it and record it under label; a refusal sends
-        nothing."""
+        nothing. Quiet commands (routine steps) are logged at debug, without history."""
         with self._lock:
             start = self._mirror_vector()
             checked = check(self.dm.actuator_map, target, self.dm.config.soft_limits,
@@ -602,7 +758,10 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                     time.sleep(self.limits.dwell_s)
                 self.dm.set_vector(step)
             self._last = dataclasses.replace(label, clipped=checked.clipped)
-            self._record(label.description, note, checked, len(steps))
+            if quiet:
+                self.logger.debug("Sent %s step: %s", label.description, _pair(checked.vector))
+            else:
+                self._record(label.description, note, checked, len(steps))
 
     def _record(self, description: str, note: str, checked: Checked, steps: int) -> None:
         """Log a sent command and append it to the history, in the order sent."""
@@ -612,6 +771,9 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self.logger.info("Sent %s in %d steps: %s, largest neighbor step %.3f%s", description,
                          steps, _pair(checked.vector), checked.neighbor_step,
                          f" ({note})" if note else "")
+        self._history(description, note, checked)
+
+    def _history(self, description: str, note: str, checked: Checked) -> None:
         try:
             record(self.history_dir, description, note, checked)
         except OSError as error:
@@ -635,11 +797,12 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     def _close(self) -> list[str]:
         """Ramp to zero, then disconnect; returns the failed steps."""
         failures = []
+        self._stop_routine("disconnect")
         with self._lock:
             if not self._connected():
                 return []
             try:
-                self._zero()
+                self._send(np.zeros(self.dm.actuator_map.num_actuators), LastCommand("zero"))
             except (DMError, ValueError) as error:
                 failures.append(f"could not ramp to zero: {error}")
             try:

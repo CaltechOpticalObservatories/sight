@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 import yaml
 from bmc_dm import LAST_COMMAND_FILE, DMConfig
-from fake_bmc import SIGHT_CONFIG, FakeBmcDm
-from keyword_client import Started, get, keywords, put
+from fake_bmc import SIGHT_CONFIG, FakeBmcDm, ltest_output, write_ltest
+from keyword_client import Started, get, keywords, put, wait_for
 
 INST = DMConfig.load(SIGHT_CONFIG)
 SHIPPED_CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sgdm" / "sgdm_bmc.yaml"
@@ -350,3 +350,69 @@ def test_shape_from_an_absolute_path(started: Started, tmp_path: pathlib.Path) -
         reply = put(keyword["shape"], value)
         assert not reply["ok"] and error in reply["error"], reply
     assert len(_sdk().sent) == before
+
+
+def _history_descriptions(tmp_path: pathlib.Path) -> list[str]:
+    (history,) = (tmp_path / "history").glob("commands_*.jsonl")
+    return [json.loads(line)["description"]
+            for line in history.read_text(encoding="utf-8").splitlines()]
+
+
+def test_routine_runs_and_ends_on_the_bias(started: Started, tmp_path: pathlib.Path) -> None:
+    """flash_edge runs in the background, ends back on the bias, and the history has only
+    its start and end."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    flash = {"name": "flash_edge", "parameters": {"iterations": 2, "pause_s": 0.0}}
+    assert put(keyword["routine"], flash)["ok"]
+    wait_for(lambda: get(keyword["routinestatus"]) == "done flash_edge", "the routine")
+    np.testing.assert_allclose(_sdk().sent[-1], _flat("inst"))
+    description = "routine flash_edge {'iterations': 2, 'pause_s': 0.0} on inst"
+    assert _history_descriptions(tmp_path) == [
+        "flat inst", f"{description}: started",
+        f"{description}: done flash_edge, back to the bias"]
+
+
+def test_routine_with_a_sharp_step_never_starts(started: Started) -> None:
+    """Flashing the edge by -0.1 on inst, whose edge already steps 0.136, fails the guard, so
+    nothing is sent at all."""
+    _daemon, keyword = started
+    reply = put(keyword["routine"], {"name": "flash_edge", "parameters": {"amplitude": -0.1}})
+    assert not reply["ok"] and "step 1: largest neighbor step" in reply["error"], reply
+    assert not _sdk().sent and get(keyword["routinestatus"]) == "idle"
+
+
+@pytest.mark.parametrize(("name", "value", "status", "end"), [
+    ("routinestop", True, "stopped flash_edge by routinestop", "inst"),
+    ("zero", True, "stopped flash_edge by zero", "zero"),
+    ("isconnected", False, "stopped flash_edge by disconnect", "zero"),
+])
+def test_routine_stops(started: Started, name: str, value: Any, status: str,
+                       end: str) -> None:
+    """routinestop goes back to the bias; any other command or a disconnect wins instead."""
+    _daemon, keyword = started
+    slow = {"name": "flash_edge", "parameters": {"pause_s": 10.0}}
+    assert put(keyword["routine"], slow)["ok"]
+    wait_for(lambda: get(keyword["routinestatus"]).startswith("running flash_edge: step 1"),
+             "the first step")
+    assert put(keyword[name], value)["ok"]
+    assert get(keyword["routinestatus"]) == status
+    np.testing.assert_allclose(_sdk().sent[-1], _flat("inst") if end == "inst" else 0.0)
+
+
+def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, Any]], Any],
+                                             bmc_config: dict[str, Any],
+                                             tmp_path: pathlib.Path) -> None:
+    """The card is read with bmc_ltest -b 0 -i only once the daemon has let go of it."""
+    stub = write_ltest(tmp_path, ltest_output())
+    daemon = make_daemon({**bmc_config, "card": {"ltest": str(stub)}})
+    daemon.on_start()
+    keyword = keywords(daemon)
+    reply = keyword["cardstatus"].handle({})
+    assert not reply["ok"] and "only while disconnected" in reply["error"]
+    assert put(keyword["isconnected"], False)["ok"]
+    assert get(keyword["cardstatus"]).startswith("ok: hardware v2000_6.0, fiber 0x00000018")
+    assert get(keyword["fiberlink"]) is True and get(keyword["highvoltage"]) is True
+    write_ltest(tmp_path, ltest_output(fiber=0b100, hv=0))
+    assert get(keyword["fiberlink"]) is False and get(keyword["highvoltage"]) is False
+    daemon.on_stop()
