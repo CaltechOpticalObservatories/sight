@@ -220,8 +220,9 @@ Facts that matter
   the Python driver's ``connect()`` selects mode 1, as Nuvu's examples do.
 * Every ``ncCamOpen`` sets the target temperature to the camera's default,
   -60 °C. The camera also cools from power-on.
-* ``nc_16cl.cfg`` turns on framesync (``fv_once``); the VisionLink F1 supports
-  it.
+* ``nc_16cl.cfg`` sets ``fv_once``, which only works with the plugin's freerun
+  acquisition and framesync. edttake has neither and gets no frames with it, so
+  ``edt/nuvu_hnu128.cfg`` leaves it off.
 * With the camera off, a full scan returns "no camera" after about 10 s;
   channel 1 is an unused input whose serial line floats.
 
@@ -352,6 +353,17 @@ ImageStreamIO headers installed with that library. It then checks that the execu
 its libraries without ``LD_LIBRARY_PATH``, as it must under the unit, and installs it by
 rename, so a running grabber is not disturbed. The unit's ``ProtectHome`` is why nothing
 here lives in ``/home``.
+
+.. important::
+
+   The source as shared gets no frames from this camera: after its first prestarted images,
+   its acquisition loop waits for images it never started, so every wait times out (serial
+   bench, 2026-12-08). The copy on the RTC carries a small local change that keeps one ring
+   buffer free and restarts as many images as each wait consumed; the original is kept beside
+   it as ``edttake.c.orig_<sha256 prefix>``. A new copy of the source replaces the change, so
+   re-apply it before running ``install_edttake.sh``, and check that
+   ``hwacq-edttake.source`` names the patched source. The change stays on the RTC, like the
+   rest of the source.
 
 ----
 
