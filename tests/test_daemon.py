@@ -61,7 +61,6 @@ def test_configured_url_wins():
     assert built.config_rabbitmq_url() == "amqp://bench"
 
 
-
 def test_hangup_stops_cleanly(monkeypatch):
     """SIGHUP requests a stop like SIGTERM, so on_stop still runs."""
     handlers = {}
@@ -74,6 +73,7 @@ def test_hangup_stops_cleanly(monkeypatch):
     built.serve()
     handlers[signal.SIGHUP](signal.SIGHUP, None)
     assert stopped.called
+
 
 class FakeController:
     """The part of hardware_device_base the driver daemon relies on."""

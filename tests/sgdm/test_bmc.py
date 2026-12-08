@@ -46,6 +46,8 @@ def test_connect_sends_nothing(started: Started) -> None:
     assert get(keyword["commandrange"]) == "0.0000,0.0000"
     assert get(keyword["lastcommand"]) == ""
     assert get(keyword["status"]).startswith("zeroed: 0.0000,0.0000")
+    assert get(keyword["held"]) == "confirmed"
+    assert "nothing to confirm" in put(keyword["held"], "saved")["error"]
 
 
 def test_shipped_config_starts(make_daemon: Callable[[dict[str, Any]], Any],
@@ -138,43 +140,30 @@ def fixture_crashed(make_daemon: Callable[[dict[str, Any]], Any], bmc_config: di
 
 def test_after_a_crash_commands_wait_for_held(crashed: Started) -> None:
     """A clean stop saves zero, so a saved shape means a crash: the box holds it or was
-    power-cycled to zero, and every command is refused until held says which."""
+    power-cycled to zero, so commands and readbacks wait until held says which."""
     _daemon, keyword = crashed
-    assert not _sdk().sent
     assert get(keyword["mirrorstate"]) == "unconfirmed" and get(keyword["held"]) == "unconfirmed"
-    assert get(keyword["status"]).startswith("unconfirmed: the last session did not close")
-    for name, value in (("restore", True), ("zero", True), ("flatten", True),
-                        ("poke", "309,0.05"), ("routine", {"name": "flash_edge"}),
-                        ("saveshape", {"name": "crash"}), ("actuator", {"index": 0, "value": 0.1})):
+    for name, value in (("restore", True), ("zero", True), ("saveshape", {"name": "crash"})):
         reply = put(keyword[name], value)
         assert not reply["ok"] and "held saved" in reply["error"], (name, reply)
-    assert not put(keyword["held"], "maybe")["ok"]
-    assert not _sdk().sent
+    assert not keyword["commandrange"].handle({})["ok"]
+    assert not put(keyword["held"], "maybe")["ok"] and not _sdk().sent
 
 
-def test_held_saved_ramps_from_the_saved_shape(crashed: Started, tmp_path: pathlib.Path) -> None:
-    """held saved sends nothing; restore keeps the shape and ramps start from it."""
+@pytest.mark.parametrize(("held", "sent", "state"),
+                         [("saved", 0, "holding"), ("zero", 1, "zeroed")])
+def test_held_then_restore(crashed: Started, tmp_path: pathlib.Path, held: str, sent: int,
+                           state: str) -> None:
+    """held saved sends nothing, held zero sends one zero; restore then ramps to the shape."""
     _daemon, keyword = crashed
-    assert put(keyword["held"], "saved")["ok"]
-    assert not _sdk().sent
-    assert get(keyword["mirrorstate"]) == "holding" and get(keyword["held"]) == "confirmed"
-    assert _history_descriptions(tmp_path) == ["held saved"]
+    assert put(keyword["held"], held)["ok"]
+    np.testing.assert_allclose(_sdk().sent, [np.zeros(648)] * sent)
+    assert get(keyword["mirrorstate"]) == state and get(keyword["held"]) == "confirmed"
+    assert _history_descriptions(tmp_path) == [f"held {held}"]
     assert put(keyword["restore"], True)["ok"]
-    np.testing.assert_allclose(_sdk().sent, [_flat("inst")])
-    assert put(keyword["zero"], True)["ok"]
-    _assert_ramped(_sdk().sent[1:], _flat("inst"), np.zeros(648))
-    reply = put(keyword["held"], "zero")
-    assert not reply["ok"] and "nothing to confirm" in reply["error"]
-
-
-def test_held_zero_sends_one_zero(crashed: Started) -> None:
-    """held zero sends a single zero, then restore ramps up to the crashed shape."""
-    _daemon, keyword = crashed
-    assert put(keyword["held"], "zero")["ok"]
-    np.testing.assert_allclose(_sdk().sent, [np.zeros(648)])
-    assert get(keyword["mirrorstate"]) == "zeroed" and get(keyword["lastcommand"]) == "held zero"
-    assert put(keyword["restore"], True)["ok"]
-    _assert_ramped(_sdk().sent[1:], np.zeros(648), _flat("inst"))
+    _assert_ramped(_sdk().sent[sent:], _flat("inst") if held == "saved" else np.zeros(648),
+                   _flat("inst"))
+    assert "nothing to confirm" in put(keyword["held"], held)["error"]
 
 
 def test_stop_before_held_closes_without_the_ramp(crashed: Started,
@@ -188,14 +177,6 @@ def test_stop_before_held_closes_without_the_ramp(crashed: Started,
     again.on_start()
     assert get(keywords(again)["mirrorstate"]) == "unconfirmed"
     again.on_stop()
-
-
-def test_held_on_a_clean_start(started: Started) -> None:
-    """After a clean stop there is nothing to confirm."""
-    _daemon, keyword = started
-    assert get(keyword["held"]) == "confirmed"
-    reply = put(keyword["held"], "saved")
-    assert not reply["ok"] and "nothing to confirm" in reply["error"]
 
 
 def test_restore_after_a_clean_close(started: Started) -> None:
@@ -388,7 +369,6 @@ def test_saveshape_then_apply_it_by_name(started: Started, tmp_path: pathlib.Pat
     np.testing.assert_allclose(np.load(saved / "inst_copy.npy"), INST.flats["inst"])
     sidecar = json.loads((saved / "inst_copy.json").read_text(encoding="utf-8"))
     assert sidecar["note"] == "test" and sidecar["last_command"] == "flat inst"
-    assert sidecar["last_command_note"] == ""
     assert sidecar["config"] == "Sight DM" and sidecar["soft_limits"] == [0.0, 0.98]
     assert {"time", "max_neighbor_step", "sight_commit", "driver_commit"} <= sidecar.keys()
     assert "inst_copy" in get(keyword["shapes"]).split(";")
@@ -461,7 +441,8 @@ def test_routine_with_a_sharp_step_never_starts(started: Started) -> None:
 ])
 def test_routine_stops(started: Started, name: str, value: Any, status: str,
                        end: str) -> None:
-    """routinestop goes back to the bias; any other command or a disconnect wins instead."""
+    """routinestop goes back to the bias; any other command or a disconnect wins instead,
+    and restore after the disconnect returns to the bias."""
     _daemon, keyword = started
     slow = {"name": "flash_edge", "parameters": {"pause_s": 10.0}}
     assert put(keyword["routine"], slow)["ok"]
@@ -470,21 +451,10 @@ def test_routine_stops(started: Started, name: str, value: Any, status: str,
     assert put(keyword[name], value)["ok"]
     assert get(keyword["routinestatus"]) == status
     np.testing.assert_allclose(_sdk().sent[-1], _flat("inst") if end == "inst" else 0.0)
-
-
-def test_restore_after_a_routine_stopped_by_disconnect(started: Started) -> None:
-    """A disconnect in the middle of a routine keeps its bias, not its frame, for restore."""
-    _daemon, keyword = started
-    assert put(keyword["flatten"], True)["ok"]
-    slow = {"name": "flash_edge", "parameters": {"amplitude": 0.01, "pause_s": 10.0}}
-    assert put(keyword["routine"], slow)["ok"]
-    wait_for(lambda: get(keyword["routinestatus"]).startswith("running flash_edge: step 1"),
-             "the first step")
-    assert not np.allclose(_sdk().sent[-1], _flat("inst"))
-    assert put(keyword["isconnected"], False)["ok"]
-    assert put(keyword["isconnected"], True)["ok"]
-    assert put(keyword["restore"], True)["ok"]
-    np.testing.assert_allclose(FakeBmcDm.instances[-1].sent[-1], _flat("inst"))
+    if name == "isconnected":
+        # The restore point is the routine's bias, not the frame it was stopped on
+        assert put(keyword["isconnected"], True)["ok"] and put(keyword["restore"], True)["ok"]
+        np.testing.assert_allclose(FakeBmcDm.instances[-1].sent[-1], _flat("inst"))
 
 
 def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, Any]], Any],

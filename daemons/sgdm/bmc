@@ -10,10 +10,9 @@ it. restore ramps to the shape held when the mirror last closed (disconnect, sto
 release; a mirror already at zero leaves the shape before it), or after a crash the shape
 still held.
 
-After a crash the box may also have been power-cycled to zero, which the daemon cannot see,
-so it refuses every command until held says which: saved if the box kept the shape (ramps
-start from it), zero if it was power-cycled (one zero is sent without a ramp, moving
-nothing). A stop or disconnect before that closes without the ramp to zero.
+As the box may have been power-cycled to zero since a crash, commands and readbacks wait for
+held: saved (ramps start from the shape) or zero (one zero is sent, moving nothing). Closing
+before that skips the ramp to zero.
 
 Commands are absolute and normalized: 0 is 0 V and 1 is the profile's vlim. Every command
 is clipped to the soft limits, refused if neighboring actuators would differ by more than
@@ -95,7 +94,6 @@ from dm_shapes import (
     poke_surface,
     zernike_surface,
 )
-from dm_refusals import RefusalLog
 from libby.keyword import Field
 
 from sight.driverdaemon import SightDriverDaemon
@@ -125,16 +123,9 @@ RESTORE_FILE: Final = "restore_point.npy"
 RELEASED: Final = "released"
 RELEASED_ERROR: Final = "the mirror is released to the fast control; takeover first"
 UNCONFIRMED: Final = "unconfirmed"
-CONFIRMED: Final = "confirmed"
+HELD: Final = ("saved", "zero")
 UNCONFIRMED_ERROR: Final = ("the last session did not close cleanly; write held saved if the "
                             "box kept its shape or zero if it was power-cycled")
-
-
-class Held(StrEnum):
-    """What the operator says the box holds after an unclean stop."""
-
-    SAVED = "saved"
-    ZERO = "zero"
 
 
 class HandoffRoute(StrEnum):
@@ -319,6 +310,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._register_report_keywords()
         self._register_interlock_keywords()
         self._register_handoff_keywords()
+        self._log_refusals()
         if self.released:
             self.logger.warning("Starting released: the fast control has the mirror until "
                                 "takeover")
@@ -356,7 +348,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                    logfile=self.driver_logfile())
 
     def _register_daemon_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.bool("isconnected",
                       setter=self._set_connected,
                       getter=self._connected,
@@ -368,9 +360,10 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                         description="Mirror state, command range, largest neighbor step and "
                                     "last command, or 'off: not connected'.")
         registry.string("held",
-                        getter=lambda: UNCONFIRMED if self._unconfirmed else CONFIRMED,
+                        getter=lambda: UNCONFIRMED if self._unconfirmed else "confirmed",
                         setter=self._confirm_held,
-                        validator=self._check_held,
+                        validator=lambda value: None if value in HELD else
+                        f"held must be one of {', '.join(HELD)}",
                         timeout_s=COMMAND_TIMEOUT_S,
                         description="After an unclean stop every command waits for this: write "
                                     "saved if the box kept the last session's shape, zero if "
@@ -384,7 +377,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                          description="Ramp to zero, disconnect and stop this daemon.")
 
     def _register_identity_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.string("serialnumber",
                         getter=lambda: self.dm.config.serial_number or "",
                         description="Mirror serial number, from the driver config.")
@@ -400,7 +393,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                        description="Voltage a command of 1 gives, from BMC's profile.")
 
     def _register_limit_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.float("minimum",
                        getter=lambda: self.dm.config.soft_limits[0],
                        description="Lower soft limit; lower values are clipped to it.")
@@ -416,7 +409,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                        description="Largest change of any actuator in one ramp step.")
 
     def _register_flat_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.string("flats",
                         getter=lambda: LIST_SEPARATOR.join(sorted(self.dm.config.flats)),
                         description=f"Flats in the driver config, separated by "
@@ -437,7 +430,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                     "applied, empty after any other command.")
 
     def _register_command_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.trigger("zero",
                          action=self._zero,
                          timeout_s=COMMAND_TIMEOUT_S,
@@ -448,7 +441,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                          description="Ramp to the shape held when the mirror last closed.")
 
     def _register_shape_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.string("shapes", getter=lambda: LIST_SEPARATOR.join(self.shapes.names()),
                         description=f"Versioned and saved shapes, separated by "
                                     f"'{LIST_SEPARATOR}'.")
@@ -469,7 +462,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                       description="Save what the mirror holds as a new shape.")
 
     def _register_pattern_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.string("bias", getter=lambda: self._bias, setter=self._set_bias,
                         validator=self._check_bias,
                         description=f"Flat or '{ZERO_BIAS}' that poke, zernike and pattern "
@@ -485,7 +478,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                       description="Ramp to the bias plus amplitude times a driver pattern.")
 
     def _register_routine_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.dict("routine", setter=self._start_routine, timeout_s=COMMAND_TIMEOUT_S,
                       fields={"name": "string",
                               "parameters": Field("any", required=False,
@@ -498,7 +491,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                         description="'idle', 'running <name>: step i of n' or how it ended.")
 
     def _register_card_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.string("cardstatus", getter=lambda: self._read_card().summary(),
                         timeout_s=COMMAND_TIMEOUT_S,
                         description="Card and driver box status, 'ok: ...' or 'problems: ...'.")
@@ -509,7 +502,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                       description="Driver box reports high voltage on.")
 
     def _register_report_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.string("mirrorstate",
                         getter=self._mirror_state,
                         description="off (disconnected), zeroed (every actuator at 0), "
@@ -518,7 +511,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         registry.string("lastcommand",
                         getter=self._last_command,
                         description="What the daemon last sent, with how many values were "
-                                    "clipped; empty after connect until the first command.")
+                                    "clipped; empty since connect until the first command.")
         registry.string("lastcommandtime",
                         getter=self._last_command_time,
                         description="When the last command was sent, ISO 8601 UTC; empty "
@@ -539,7 +532,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                     "in V.")
 
     def _register_interlock_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.float("humidity",
                        getter=_no_humidity_sensor,
                        units="%",
@@ -550,7 +543,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                     "humidity at the limit zeroes the mirror.")
 
     def _register_handoff_keywords(self) -> None:
-        registry = RefusalLog(self.keyword_registry, self.logger)
+        registry = self.keyword_registry
         registry.trigger("release", action=self._release, timeout_s=COMMAND_TIMEOUT_S,
                          description="Hand the mirror to the fast control by handoff.route.")
         registry.trigger("takeover", action=self._takeover, timeout_s=CONNECT_TIMEOUT_S,
@@ -559,6 +552,24 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         registry.string("handoffroute", getter=lambda: str(self._route),
                         description="How release hands over: undecided, shared, "
                                     "close_no_zero or close.")
+
+    def _log_refusals(self) -> None:
+        """Log each refused write with its reason; libby only returns it to the client."""
+        registry = self.keyword_registry
+        registered = registry.drain()
+        for keyword in registered:
+            keyword.handle = self._logged(keyword.name, keyword.handle)  # type: ignore[method-assign]
+        registry.add_all(registered)
+
+    def _logged(self, name: str,
+                handle: Callable[[dict[str, Any]], dict[str, Any]]
+                ) -> Callable[[dict[str, Any]], dict[str, Any]]:
+        def logged(payload: dict[str, Any]) -> dict[str, Any]:
+            reply = handle(payload)
+            if "value" in payload and not reply["ok"]:
+                self.logger.warning("Refused %s %r: %s", name, payload["value"], reply["error"])
+            return reply
+        return logged
 
     def _mirror_state(self) -> str:
         if self.released:
@@ -609,32 +620,22 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
             raise RuntimeError(RELEASED_ERROR)
         if not self._connected():
             raise RuntimeError("the daemon is not connected to the mirror")
-        return self.dm.get_vector()
-
-    def _command_start(self) -> FloatArray:
-        """Return what the mirror holds for a command to start from, refused until held has
-        confirmed it after an unclean stop."""
-        vector = self._mirror_vector()
         if self._unconfirmed:
             raise RuntimeError(UNCONFIRMED_ERROR)
-        return vector
-
-    def _check_held(self, value: str) -> str | None:
-        return None if value in tuple(Held) else f"held must be one of {', '.join(Held)}"
+        return self.dm.get_vector()
 
     def _confirm_held(self, value: str) -> None:
         with self._lock:
-            self._mirror_vector()
+            # Only set while connected, so this also refuses while off or released
             if not self._unconfirmed:
                 raise RuntimeError("nothing to confirm: the last session closed cleanly")
-            if value == Held.ZERO:
-                # Sent once without a ramp: the box is at zero already, so nothing moves
+            if value == "zero":
+                # Sent without a ramp: the box is at zero already, so nothing moves
                 self.dm.set_vector(np.zeros(self.dm.actuator_map.num_actuators))
-                self._last = LastCommand(f"held {value}")
+                self._last = LastCommand("held zero")
             self._unconfirmed = False
-            held = self.dm.get_vector()
-            self._history(f"held {value}", "", self._as_held(held))
-        self.logger.info("Held confirmed: %s; commands ramp from %s", value, _pair(held))
+            self._history(f"held {value}", "", self._as_held(self.dm.get_vector()))
+        self.logger.info("Held confirmed: %s", value)
 
     def _as_held(self, vector: FloatArray) -> Checked:
         """Return a history entry for what the mirror holds when nothing was checked or sent."""
@@ -686,7 +687,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         label = LastCommand(f"actuator {index} to {amount:.4f}")
         self._stop_routine(label.description)
         with self._lock:
-            target = self._command_start().copy()
+            target = self._mirror_vector().copy()
             target[index] = amount
             self._send(target, label)
 
@@ -724,7 +725,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
 
     def _save_shape(self, value: Mapping[str, Any]) -> None:
         with self._lock:
-            vector = self._command_start()
+            vector = self._mirror_vector()
             sidecar = {
                 "time": datetime.now(UTC).isoformat(timespec="seconds"),
                 "note": value.get("note", ""),
@@ -745,7 +746,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     def _restore(self) -> None:
         self._stop_routine("restore")
         with self._lock:
-            self._command_start()
+            self._mirror_vector()
             self._send(self._restore_point(), LastCommand("restore"))
 
     def _restore_point(self) -> FloatArray:
@@ -779,7 +780,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         parameters = _parameters(value, "routine")
         self._stop_routine("a new routine")
         with self._lock:
-            self._command_start()
+            self._mirror_vector()
             routine = build_routine(self.dm.actuator_map, self._bias_surface(self._bias),
                                     self._bias, value["name"], parameters)
             bias = self._check_routine(routine)
@@ -822,8 +823,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                     self.dm.config.soft_limits, self.limits))
 
     def _stop_routine(self, why: str, *, return_to_bias: bool = False) -> Routine | None:
-        """Stop a running routine and return it, or None; call without holding the lock,
-        which its steps need."""
+        """Stop a running routine and return it; call without holding the lock, which its
+        steps need."""
         if self._routines is None:
             return None
         return self._routines.stop(why, return_to_bias=return_to_bias)
@@ -851,7 +852,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         """Check a command, ramp the mirror to it and record it under label; a refusal sends
         nothing. Quiet commands (routine steps) are logged at debug, without history."""
         with self._lock:
-            start = self._command_start()
+            start = self._mirror_vector()
             checked = check(self.dm.actuator_map, target, self.dm.config.soft_limits,
                             self.limits)
             steps = ramp(start, checked.vector, self.limits.ramp_step)
@@ -902,7 +903,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                    "hardware shows whether two processes can open card 1")
             if self._route is not HandoffRoute.CLOSE:
                 raise RuntimeError(f"handoff route {self._route} is not implemented yet")
-            self._command_start()
+            self._mirror_vector()
         failures = self._close(release=True)
         if not self.released:
             raise RuntimeError("release incomplete: " + "; ".join(failures))
@@ -927,11 +928,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
             # holds that shape, or zero if it was power-cycled since
             self._unconfirmed = bool(np.any(held))
             if self._unconfirmed:
-                self.logger.warning("The last session did not close cleanly (the driver's line "
-                                    "above says zeroed, as it cannot tell a crash from a clean "
-                                    "close): commands wait for held saved if the box still "
-                                    "holds %s, or held zero if it was power-cycled",
-                                    _pair(held))
+                self.logger.warning("%s; it held %s (the driver says zeroed, as it cannot tell "
+                                    "a crash from a clean close)", UNCONFIRMED_ERROR, _pair(held))
                 self._save_restore_point(held)
 
     def _close(self, *, release: bool = False) -> list[str]:
@@ -946,12 +944,14 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                 if release:
                     self._mark_released()
                 return []
-            # A routine's frames are passing shapes; its bias is what the mirror was set to
-            self._save_restore_point(self._mirror_vector() if routine is None else routine.bias)
             if self._unconfirmed:
-                # A ramp from the wrong start would jump; closing zeroes the box either way
+                # A ramp from the wrong start would jump; closing zeroes the box either way, and
+                # connect saved the restore point
                 self.logger.warning("Closing without the ramp to zero: held was never confirmed")
             else:
+                # A routine's frames are passing shapes; its bias is what the mirror was set to
+                self._save_restore_point(self._mirror_vector() if routine is None
+                                         else routine.bias)
                 try:
                     self._send(np.zeros(self.dm.actuator_map.num_actuators),
                                LastCommand("release: zero" if release else "zero"))
@@ -963,8 +963,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                 failures.append(f"could not close the mirror: {error}")
             if not self._connected():
                 self._unconfirmed = False
-            if release and not self._connected():
-                self._mark_released()
+                if release:
+                    self._mark_released()
         for failure in failures:
             self.logger.error("Disconnect: %s", failure)
         return failures

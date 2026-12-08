@@ -141,8 +141,7 @@ def test_runner_sends_every_step_then_finishes() -> None:
 
 
 def test_runner_stops_between_steps() -> None:
-    """stop waits for the routine, passes why and where the mirror should go, and returns
-    the routine it stopped."""
+    """stop waits for the routine, passes why and where the mirror should go, returns it."""
     runner, recorder = RoutineRunner(LOGGER), Recorder()
     routine = _routine(100, hold_s=10.0)
     runner.start(routine, recorder.step, recorder.finish)

@@ -365,7 +365,7 @@ Known issues
   close as ``restore_point.npy``, and ``restore`` ramps back to it in the next session.
 * **After a crash the operator says what the box holds.** The box keeps the last shape, or
   is at zero if it was power-cycled since, and BMC has no readback; the daemon refuses
-  commands until ``held`` is written (``saved`` or ``zero``). A stop before that closes
+  commands and readbacks until ``held`` is written (``saved`` or ``zero``). A stop before that closes
   without the ramp to zero, and the next start asks again.
 * **After a crash the driver's connect line says zeroed:** the driver cannot tell a crash
   from a clean close, so the daemon's warning that follows it is the one to read.
