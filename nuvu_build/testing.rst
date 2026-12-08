@@ -18,10 +18,10 @@ installation. Building the host side is in
 
 .. warning::
 
-   **Streaming has not run on hardware yet.** Start it only in `Phase 2b`_, step by step.
-   Round 1 (2026-12-04) showed that the SDK, opened through its EDT plugin, holds the
-   channel's DMA buffers, so edttake could not take frames; the daemon has used no SDK
-   since.
+   **Streaming has not run through the daemon yet,** only on the serial bench (2026-12-08).
+   Start it only in `Phase 2b`_, step by step. Round 1 (2026-12-04) showed that the SDK,
+   opened through its EDT plugin, holds the channel's DMA buffers, so edttake could not take
+   frames; the daemon has used no SDK since.
 
 At a glance
 ===========
@@ -247,7 +247,7 @@ Test phases
    * - 2b. Grabber
      - See `Phase 2b`_
      - Gain 1; cap on; under 4 min
-     - Round 1 blocked 2026-12-04 (the SDK's EDT plugin and edttake cannot share the channel); next with the serial driver
+     - Round 1 blocked 2026-12-04 (the SDK's EDT plugin and edttake cannot share the channel); steps a and b passed 2026-12-08 with the serial driver and the patched edttake (``README.rst``, section 5); step c next
    * - 3. Dark frames, warm
      - See `Phase 3`_
      - Gain 1; cap on
@@ -349,7 +349,8 @@ a. **Serial, daemon stopped:** the driver's bench round (S1): ``initcam`` with t
    read-only queries with checksums, ``connect()`` timing and readout time (1.907712 ms),
    target unchanged, a second process refused by the lock, ``prepare_shutdown()``.
 b. **edttake plus serial, daemon stopped** (S2, S3): shutter closed, ``re -1``, frames of
-   128x134 rising at about 524 Hz, ``ss`` while streaming, ``abort``; darks as Phase 3.
+   128x134 rising at about 490 Hz (the camera reads at 524 Hz; with ``fv_once`` off the
+   board misses about 6%), ``ss`` while streaming, ``abort``; darks as Phase 3.
 c. **Through the daemon:**
 
 .. code-block:: bash
@@ -468,6 +469,7 @@ Before a session
    git -C /opt/sight/app log -1 --oneline     # the code under test
    git -C /opt/sight/app/src/sight/driver/nuvu log -1 --oneline
    cat /opt/edttake/bin/hwacq-edttake.source   # the edttake under test
+   diff /opt/sight/app/config/sgwfs/sgwfs_nuvu.yaml /etc/sight/sgwfs_nuvu.yaml   # none
    sight status sgwfs_nuvu
    libby list sgwfs.%                         # the broker answers
    ip -4 addr show enp100s0                   # 192.168.1.10/24 (for the PDU)
@@ -575,6 +577,11 @@ Known issues and watch items
 - **EDT stress test:** one hang in 150 runs on a channel 1+2 pair, no kernel errors. Rerun
   ``tools/stress_events.sh`` before relying on the board under load.
 - **PDU address on ``enp100s0``** is not persistent (see `Camera power`_).
+- **A deployed config is not refreshed.** ``install.sh`` updates the code and the venv,
+  not ``/etc/sight``, and ``sight deploy`` keeps a deployed config that differs from the
+  repo. After a change to the config's keys, run ``sight deploy --force sgwfs_nuvu``; it
+  replaces this host's values too, so keep them in the repo config. On 2026-12-08 the
+  daemon stopped on ``unknown key hardware.camera`` until this was done.
 - **Warm-up success is not proof of warmth.** ``warmupstatus`` compares the CCD with the
   safe shutdown temperature, and an unknown temperature never counts as safe.
 - **Dropped images are not counted** by the camera; compare edttake's ``MFRATE`` with
