@@ -2,9 +2,10 @@
 BMC Kilo-DM: Testing on the SIGHT RTC
 =========================================
 
-How the deformable mirror is tested on ``sight-rtc`` (``hesperus``): the harness, the
-safety rules, how a session runs, and the results so far. Building the host side is in
-:doc:`bmc_build` (``README.rst`` in this folder).
+How the deformable mirror is tested on ``sight-rtc`` (``hesperus``): the bring-up harness,
+the safety rules, how a session runs, testing through the ``sgdm/bmc`` daemon, and the
+results so far. Building the host side is in :doc:`bmc_build` (``README.rst`` in this
+folder); everyday use of the daemon is in ``daemons/sgdm/README.md``.
 
 At a glance
 ===========
@@ -24,6 +25,9 @@ At a glance
      - The driver box's power switch (no software HV switch on PCIe)
    * - Harness
      - ``/opt/sight/app/bmc_build``, run with ``/opt/sight/venv``
+   * - Daemon
+     - ``daemons/sgdm/bmc``, config ``config/sgdm/sgdm_bmc.yaml``, instance ``sgdm_bmc``;
+       checked on hardware with ``scripts/daemon_check.py``
    * - Configs
      - The driver's ``configs/sight``: ``bringup.toml`` (soft limits 0.0 to 0.4, no
        default flat; steps may raise the maximum, never above ``sight.toml``'s 0.98)
@@ -82,8 +86,9 @@ Safety rules
 4. **Hardware steps run in** ``tmux -L bmc``: a tmux server started after joining
    ``bmc-dm`` (an older server cannot open the card), and a dropped SSH session cannot
    kill the step. ``kill -9`` and a crash leave the box holding the last shape.
-5. **One process uses the card at a time**; stop the ``sgdm_bmc`` daemon first once it
-   exists.
+5. **One process uses the card at a time**: stop the ``sgdm_bmc`` daemon before a harness
+   script opens the mirror. A second open does work beside the daemon, but its close
+   writes zeros to every actuator, whatever the daemon holds.
 6. **No driver changes in the middle of a round.** Log the finding, finish or stop the
    round, change the driver, restart from Phase 0.
 
@@ -99,6 +104,128 @@ stop. Any stop condition or doubt ends the session with the driver box off.
 Stop on: a kernel BUG or WARNING, any ``bmc_ltest`` error, a hardware revision other than
 ``v2000``, a fiber link that does not follow the box's power, or any change on the camera
 when the box powers on.
+
+Testing through the daemon
+==========================
+
+From first motion on, the mirror is driven through ``sgdm/bmc``, so every command passes
+its clip, neighbor-step guard and ramp. A round runs the daemon by hand from its own
+checkout, so the deployed ``/opt/sight/app`` (which other daemons use) stays untouched
+until the service phase.
+
+Round setup, once, as ``hespy`` with no sudo:
+
+.. code-block:: bash
+
+   mkdir ~/bmc_round && cd ~/bmc_round
+   git clone https://github.com/CaltechOpticalObservatories/sight.git
+   cd sight && git checkout <tested commit> && git submodule update --init
+   UV_PROJECT_ENVIRONMENT=~/bmc_round/venv uv sync --all-packages --extra zernike
+   # the SDK's Python module, as /opt/sight/venv has it
+   cp /opt/sight/venv/lib/python3.14/site-packages/bmc_sdk.pth ~/bmc_round/venv/lib/python3.14/site-packages/
+
+The round config is the shipped ``config/sgdm/sgdm_bmc.yaml`` with ``state_dir`` and
+``history_dir`` under ``~/bmc_round``, plus ``transport: zmq``,
+``bind: tcp://127.0.0.1:5650`` and ``discovery_enabled: false`` to keep the round off the
+shared broker. Start the daemon in ``tmux -L bmc`` with its output to a file, and stop it
+with SIGTERM on its PID:
+
+.. code-block:: bash
+
+   tmux -L bmc new-session -d -s daemon \
+       "exec ~/bmc_round/venv/bin/python daemons/sgdm/bmc -c ~/bmc_round/sgdm_bmc_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
+   kill -TERM "$(tmux -L bmc display -p -t daemon '#{pane_pid}')"
+
+Never stop it by killing tmux or closing its terminal: a hangup kills the daemon before it
+ramps to zero and closes the card (Known issues). Do not pipe its output through ``tee``
+either; Ctrl-C ends ``tee`` first and the shutdown lines are lost.
+
+``scripts/daemon_check.py -c CONFIG`` runs each step. It reads the guard, ramp, soft limits
+and bias from the daemon's keywords and predicts with the daemon's own shape and guard
+code; a ``PASS`` means the command went through the daemon, the guard and the history as
+predicted. Whether the mirror moved needs the camera.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Check
+     - Does
+   * - ``send KEYWORD [VALUE]``
+     - Predicts the clipped values, neighbor step and ramp steps, sends, then compares the
+       readback and the new history line; for a predicted refusal, checks that nothing
+       changed
+   * - ``routine NAME [PARAMS] [--stop-after S --stop-with routinestop|zero|disconnect]``
+     - Checks every step against the guard, runs the routine, matches sampled readbacks to
+       its steps, and checks where it ends
+   * - ``state``
+     - Mirror state, and the restore point and saved command named by shape
+   * - ``zfit``
+     - Fits the last ``zernike`` 2, 3 and 4 sends, minus their bias, to tilt, tilt and focus
+
+Round A, in order (``dc`` is ``daemon_check.py -c CONFIG``, ``kw`` the ``libby`` command
+line). Each powered step needs the bench operator's go and, from Phase 2 on, a camera frame:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 57 25
+
+   * - Phase
+     - Steps
+     - Camera shows
+   * - 0. Gate
+     - ``tools/check.sh``; ``tox -e py,lint`` on the tested commit; ``daemons/sgdm/bmc --help``
+     - (no box)
+   * - 1. Keywords
+     - ``kw list sgdm.bmc.%``, ``describe`` and ``show`` each; with the box off,
+       ``cardstatus`` reads the fiber down
+     - (box off)
+   * - 2. Connect
+     - Start; ``dc send zero``; ``isconnected false``; ``cardstatus``; ``isconnected true``;
+       three times
+     - Nothing changes
+   * - 3. First motion
+     - ``dc send actuator '{"index": 309, "value": 0.05}'``, then 0.10, 0.15, 0.20
+       (refused); ``dc send zero``
+     - One spot growing
+   * - 4. Map
+     - ``kw modify sgdm.bmc.bias zero``; ``dc send poke 0,0.1`` and ``647,0.1``;
+       ``dc send pattern`` with ``letter_f``, ``rows``, ``columns``, ``crosshair``, and
+       ``grid`` at spacing 2 and its four offsets, all at 0.1
+     - The map; the F the right way round
+   * - 5. Flats
+     - ``dc send flatten``; ``dc send shape`` with ``inst`` transposed by path;
+       ``dc send flat`` with each flat; ``bmc_basic`` refused
+     - ``inst`` or its transpose
+   * - 6. Alignment
+     - On ``inst``: ``dc send poke 309,0.05``; ``dc send zernike`` 2, 3, 4 at 0.02 and
+       ``dc zfit``; patterns at 0.01 and ``grid`` at 0.05 (refused); ``dc send command``
+       with a note; ``saveshape``, ``zero``, ``dc send shape NAME``
+     - Each term; the saved shape back
+   * - 7. Routines
+     - ``dc routine flash_edge``; again with ``--stop-with routinestop``, ``zero`` and
+       ``disconnect``; ``dc routine turbulence`` with a ``seed``
+     - Flashing edge, moving wavefront
+   * - 8. Persistence
+     - ``dc send flatten``; ``isconnected false``; ``isconnected true``;
+       ``dc send restore``; the same across a SIGTERM restart; ``dc state``
+     - The same image back
+   * - 9. Service, crash
+     - ``sight deploy sgdm_bmc``; ``sight stop`` at ``inst``; ``kill -9`` at ``inst``, then
+       ``dc state``, ``dc send restore``, ``dc send zero``; ``kill -9``, box power cycle,
+       start, with a small shape held (actuator 309 at 0.05)
+     - What the box holds after each restart, before any command
+   * - 10. Handoff
+     - With the daemon at zero, ``run.sh connect_check.py --hardware --cycles 1``; then
+       ``release`` at ``inst``, every command refused, restart, ``takeover``,
+       ``dc send restore``
+     - Zero at release, ``inst`` back
+   * - 11. Dry run
+     - An engineer new to the daemon aligns from ``daemons/sgdm/README.md`` alone
+     - Their alignment
+
+End every session with ``zero``, ``isconnected false`` and a SIGTERM stop. Keep
+``logs/daemon.log``, the history file and ``state/`` with the day's records.
 
 Results
 =======
@@ -138,40 +265,55 @@ configuring, the box status kept ``HVAcc 0x0F`` (HV on, ``data_dropped``, ``dacs
 ``error_since_power_on``); their meaning while idle is a question for BMC. The box-off
 baseline and the camera check at box power-on still need a box-off moment.
 
-Remaining phases
-----------------
+Round A through the daemon, 2026-12-08
+--------------------------------------
+
+Sight ``95556a3`` (bmc_dm ``087dd73``), run by hand from ``~/bmc_round`` with the box on
+and **no camera**: each result shows the daemon sent exactly what was predicted, not that
+the mirror moved. History and logs: ``daily_log/rtc/bmc/round_a_20261208/``.
 
 .. list-table::
    :header-rows: 1
-   :widths: 25 60 15
+   :widths: 18 82
 
    * - Phase
-     - Steps
-     - Cap
-   * - 3. First motion
-     - Actuator 309 at 0.05, 0.1, 0.2, 0.3, zero, with a camera frame between
-     - 0.3
-   * - 4. Map and orientation
-     - Corner, edge, row, column, ``letter_f`` at 0.2; ``grid`` so every actuator moves once
-     - 0.2
-   * - 5a. Flat ramp
-     - ``inst`` at 0.25 to 1.0 of itself; at 0.5 compare with its transpose for orientation
-     - 0.56
-   * - 5b. Every flat
-     - Each listed flat under ``sight.toml``; ``bmc_basic`` only after BMC's neighbor limit
-     - 0.98
-   * - 6. Dynamic
-     - ``flash_edge``, ``simulate_turbulence``, Ctrl-C in each
-     - flat ± pattern
-   * - 7. Persistence
-     - Disconnect, reconnect, ``restore()``
-     - 0.56
-   * - 8. Recovery
-     - ``kill -9`` while holding, then a new session zeroes it
-     - 0.56
-   * - 9. Drift soak
-     - 30 min hold (optional)
-     - 0.56
+     - Result
+   * - 0
+     - Passed on the RTC: 216 tests (none skipped, poppy present), lint as main, ``--help``
+   * - 1
+     - Passed with the box on: 47 keywords list, describe and read correctly; card reads
+       refused while connected. The fiber-down ``cardstatus`` waits for a box-off moment
+   * - 2
+     - Passed, 3 cycles: nothing sent on connect; link up, HV on (``HVAcc 0x0F`` as at
+       bring-up); history zeros only
+   * - 3
+     - Passed: one ramp step each, only actuator 309 moved; 0.20 refused, nothing sent
+   * - 4
+     - Passed: corners at grid row 0, column 9 (actuator 0) and row 27, column 18 (647);
+       every pattern exact; all 648 actuators driven once
+   * - 5
+     - Passed: each flat exact with the predicted ramp steps, highest ``mean700`` at 0.90;
+       ``bmc_basic`` refused (step 0.241)
+   * - 6
+     - Passed: every term exact; Zernikes fit pure tilt, tilt and focus (R² 1.000000,
+       peak-to-valley as commanded); ``grid`` 0.05 on ``inst`` refused (0.168); saved shape
+       restored exactly; reports and readback match the history
+   * - 7
+     - Passed: every sampled readback a predicted step; each stop ends as documented
+   * - 8
+     - Passed: ``restore`` brings back the shape held at the last close, across a
+       disconnect and across a SIGTERM restart; a disconnect at zero keeps it
+   * - 9
+     - In part: after ``kill -9`` at ``inst`` the new daemon warns, takes ``inst`` as held
+       and ramps from it. Service and power cycle not run yet
+   * - 10
+     - Passed: a second process opened card 1 beside the daemon, and the daemon's next sends
+       went through; ``release`` and ``takeover`` on route ``close``, 23 refusals while
+       released, a restart stays released without opening the card
+
+Still to do: the camera checks for Phases 2 to 10 (map, orientation, ``inst`` or its
+transpose, whether the box keeps its shape after ``kill -9``), the power cycle and the
+box-off moment, Phase 9 as a service, and Phase 11.
 
 Reading ``card_status``
 =======================
@@ -210,16 +352,30 @@ If something goes wrong
 4. **To take the SDK out:** ``sudo ./uninstall_bmc_sdk.sh``.
 
 Records are kept on the workstation: ``rsync -a sight-rtc:/opt/sight/app/bmc_build/logs/
-~/sight-dev/daily_log/rtc/bmc/logs/``, with each day in ``daily_log/<date>.md``.
+~/sight-dev/daily_log/rtc/bmc/logs/``, with each day in ``daily_log/<date>.md``. A daemon
+round's log, history and state go to ``daily_log/rtc/bmc/round_<round>_<date>/``.
 
 Known issues
 ============
 
 * **Map loading cannot be rehearsed:** the dummy driver loads no map.
-* **The SDK zeroes on close** and on Python exit; ``last_command.npy`` and ``restore()``
-  bring the shape back in the next session.
+* **The SDK zeroes on close** and on Python exit. The daemon records the shape held at each
+  close as ``restore_point.npy``, and ``restore`` ramps back to it in the next session.
+* **A hangup kills a hand-run daemon** without its closing ramp: libby handles SIGINT and
+  SIGTERM only, so closing its terminal or killing its tmux server leaves the card open
+  and the mirror holding its shape. The service is not affected (systemd stops with
+  SIGTERM).
+* **A disconnect in the middle of a routine** records the routine's current frame as the
+  restore point, not its bias.
+* **After a crash the daemon assumes the box still holds the saved command.** If the box
+  was power-cycled between the crash and the restart, it is at zero instead and the first
+  ramp starts from the wrong shape. Until that is handled, clear the driver's saved last
+  command before starting the daemon over a box that was power-cycled after a crash.
+* **Small gaps:** ``lastcommand`` is empty while released, ``takeover`` writes no history
+  entry, a saved shape's record lacks the command's note, refusals are not logged, and
+  after a crash the driver's connect line still says the mirror was zeroed.
 * **A failed PCIe open can leave the card's device node open** until the process exits;
   the driver never closes after a failed open, since that crashes (``README.rst``,
   section 3).
-* **No neighbor-step limit yet:** BMC's figure is pending; ``bmc_basic`` (largest neighbor
-  step 0.241) waits for it.
+* **The neighbor-step guard of 0.15 is interim** until BMC gives its figure; ``bmc_basic``
+  (largest neighbor step 0.241) is refused until then.

@@ -2,7 +2,7 @@
 import json
 import math
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import bmc_dm
@@ -119,22 +119,39 @@ def test_refused_flat_sends_nothing(started: Started, name: str, error: str) -> 
     assert get(keyword["mirrorstate"]) == "zeroed"
 
 
-def test_restore_ramps_to_the_saved_command_clipped(
-        make_daemon: Callable[[dict[str, Any]], Any], bmc_config: dict[str, Any],
-        tmp_path: pathlib.Path) -> None:
-    """The last session's command is loaded from the state folder, not sent; restore ramps
-    to it, clipped to the soft limits."""
+def test_after_a_crash_the_saved_shape_is_held(make_daemon: Callable[[dict[str, Any]], Any],
+                                               bmc_config: dict[str, Any],
+                                               tmp_path: pathlib.Path) -> None:
+    """A clean stop saves zero, so a saved shape means the box still holds it: it is
+    reported, restore keeps it, and ramps start from it."""
     (tmp_path / "state").mkdir()
-    np.save(tmp_path / "state" / LAST_COMMAND_FILE, np.full(648, 1.0))
+    np.save(tmp_path / "state" / LAST_COMMAND_FILE, _flat("inst"))
     daemon = make_daemon(bmc_config)
     daemon.on_start()
     keyword = keywords(daemon)
-    assert not _sdk().sent and get(keyword["commandrange"]) == "0.0000,0.0000"
+    assert not _sdk().sent and get(keyword["mirrorstate"]) == "holding"
     assert put(keyword["restore"], True)["ok"]
-    _assert_ramped(_sdk().sent, np.zeros(648), np.full(648, 0.98))
-    assert get(keyword["lastcommand"]) == "restore (648 clipped)"
-    assert get(keyword["atlimit"]) == 648
+    np.testing.assert_allclose(_sdk().sent, [_flat("inst")])
+    assert put(keyword["zero"], True)["ok"]
+    _assert_ramped(_sdk().sent[1:], _flat("inst"), np.zeros(648))
     daemon.on_stop()
+
+
+def test_restore_after_a_clean_close(started: Started) -> None:
+    """restore ramps to the shape held at the last disconnect; a zero before it is skipped."""
+    _daemon, keyword = started
+    reply = put(keyword["restore"], True)
+    assert not reply["ok"] and "nothing to restore" in reply["error"]
+    assert put(keyword["flatten"], True)["ok"]
+    for zero_first in (False, True):
+        if zero_first:
+            assert put(keyword["zero"], True)["ok"]
+        assert put(keyword["isconnected"], False)["ok"]
+        assert put(keyword["isconnected"], True)["ok"]
+        assert get(keyword["mirrorstate"]) == "zeroed"
+        assert put(keyword["restore"], True)["ok"]
+        _assert_ramped(FakeBmcDm.instances[-1].sent, np.zeros(648), _flat("inst"))
+        assert get(keyword["lastcommand"]) == "restore"
 
 
 def test_disconnect_ramps_to_zero_then_closes(started: Started) -> None:
@@ -399,3 +416,106 @@ def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, An
     write_ltest(tmp_path, ltest_output(fiber=0b100, hv=0))
     assert get(keyword["fiberlink"]) is False and get(keyword["highvoltage"]) is False
     daemon.on_stop()
+
+
+@pytest.fixture(name="closing")
+def fixture_closing(make_daemon: Callable[[dict[str, Any]], Any],
+                    bmc_config: dict[str, Any]) -> Iterator[Started]:
+    """A started daemon whose release closes the card; it is stopped afterwards."""
+    daemon = make_daemon({**bmc_config, "handoff": {"route": "close"}})
+    daemon.on_start()
+    yield daemon, keywords(daemon)
+    daemon.on_stop()
+
+
+def test_release_zeroes_closes_and_refuses_everything(closing: Started,
+                                                      tmp_path: pathlib.Path) -> None:
+    """release ramps to zero and closes; while released nothing reaches the mirror or card."""
+    _daemon, keyword = closing
+    assert put(keyword["flatten"], True)["ok"]
+    before = len(_sdk().sent)
+    assert put(keyword["release"], True)["ok"]
+    _assert_ramped(_sdk().sent[before:], _flat("inst"), np.zeros(648))
+    assert _sdk().close_count == 1
+    assert get(keyword["mirrorstate"]) == "released" and get(keyword["isconnected"]) is False
+    assert get(keyword["status"]).startswith("released:")
+    assert _history_descriptions(tmp_path)[-1] == "release: zero"
+    for name, value in (("safe", True), ("flatten", True), ("zero", True), ("restore", True),
+                        ("isconnected", True), ("poke", "309,0.05"),
+                        ("routine", {"name": "flash_edge"})):
+        reply = put(keyword[name], value)
+        assert not reply["ok"] and "released" in reply["error"], (name, reply)
+    for name in ("command", "commandrange", "cardstatus"):
+        assert not keyword[name].handle({})["ok"], name
+    assert not put(keyword["release"], True)["ok"]
+    assert put(keyword["isconnected"], False)["ok"]
+    assert _sdk().calls_after_close == 0 and len(FakeBmcDm.instances) == 1
+
+
+def test_takeover_reads_only(closing: Started, cards: pathlib.Path) -> None:
+    """takeover fails while the card cannot be opened, then opens it without sending."""
+    _daemon, keyword = closing
+    assert put(keyword["release"], True)["ok"]
+    (cards / "bmc_mdrv0").unlink()
+    assert not put(keyword["takeover"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "released"
+    (cards / "bmc_mdrv0").touch()
+    assert put(keyword["takeover"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "zeroed" and not FakeBmcDm.instances[-1].sent
+    assert not put(keyword["takeover"], True)["ok"]
+    assert put(keyword["flatten"], True)["ok"]
+
+
+def test_release_after_a_disconnect_in_between(closing: Started,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client disconnecting while release waits on the routine runner still ends released."""
+    daemon, keyword = closing
+    assert put(keyword["flatten"], True)["ok"]
+    # The other client's disconnect lands while release is stopping routines
+    monkeypatch.setattr(daemon, "_stop_routine",
+                        lambda _why, return_to_bias=False: daemon.dm.disconnect())
+    assert put(keyword["release"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "released" and _sdk().close_count == 1
+
+
+def test_restart_stays_released(make_daemon: Callable[[dict[str, Any]], Any],
+                                bmc_config: dict[str, Any]) -> None:
+    """A daemon stopped while released leaves the mirror alone and starts released."""
+    config = {**bmc_config, "handoff": {"route": "close"}}
+    daemon = make_daemon(config)
+    daemon.on_start()
+    assert put(keywords(daemon)["release"], True)["ok"]
+    daemon.on_stop()
+    again = make_daemon(config)
+    again.on_start()
+    assert len(FakeBmcDm.instances) == 1
+    assert get(keywords(again)["mirrorstate"]) == "released"
+    again.on_stop()
+    assert len(FakeBmcDm.instances) == 1
+
+
+@pytest.mark.parametrize(("route", "error"), [
+    (None, "undecided"),
+    ("shared", "shared is not implemented yet"),
+    ("close_no_zero", "close_no_zero is not implemented yet"),
+])
+def test_unready_routes_refuse_release(make_daemon: Callable[[dict[str, Any]], Any],
+                                       bmc_config: dict[str, Any], route: str | None,
+                                       error: str) -> None:
+    """Without the close route, release is refused and the mirror stays connected."""
+    config = bmc_config if route is None else {**bmc_config, "handoff": {"route": route}}
+    daemon = make_daemon(config)
+    daemon.on_start()
+    keyword = keywords(daemon)
+    reply = put(keyword["release"], True)
+    assert not reply["ok"] and error in reply["error"], reply
+    assert get(keyword["mirrorstate"]) == "zeroed" and not _sdk().sent
+    daemon.on_stop()
+
+
+def test_bad_route_stops_the_start(make_daemon: Callable[[dict[str, Any]], Any],
+                                   bmc_config: dict[str, Any]) -> None:
+    """An unknown handoff route is a config error."""
+    daemon = make_daemon({**bmc_config, "handoff": {"route": "teleport"}})
+    with pytest.raises(ValueError, match="handoff.route must be one of"):
+        daemon.on_start()

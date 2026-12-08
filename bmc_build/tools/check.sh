@@ -26,8 +26,10 @@ step ruff check --no-cache "${driver_files[@]}"
 step ruff format --no-cache --check "${driver_files[@]}"
 
 cd "$here"
-# mypy cannot follow the editable install, so it reads the driver from the repository root
-export PYTHONPATH=$here/scripts:$here/tests MYPYPATH=$here/scripts:$here/tests:$driver
+# mypy cannot follow the editable install, so it reads the driver from the repository root;
+# daemon_check.py reads the daemon's shape and guard code from daemons/sgdm
+daemon=$here/../daemons/sgdm
+export PYTHONPATH=$here/scripts:$here/tests:$daemon MYPYPATH=$here/scripts:$here/tests:$driver:$daemon
 step pytest -q
 step mypy --cache-dir=/dev/null scripts tests
 step pylint --no-docstring-rgx='^$' scripts/*.py tests/*.py

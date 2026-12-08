@@ -48,6 +48,7 @@ instrumentctl, and anything naming SIGHT is fixed here.
 |---|---|---|---|
 | `sgpower_nps1` | `sgpower/wti_pdu` | WTI NPS network power switch, rack | hesperus |
 | `sgwfs_nuvu` | `sgwfs/nuvu` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | hesperus |
+| `sgdm_bmc` | `sgdm/bmc` | BMC kilo-DM deformable mirror | hesperus |
 
 ## Setting up a host
 
