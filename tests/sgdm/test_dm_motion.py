@@ -83,3 +83,9 @@ def test_history_appends_a_line_per_command(tmp_path: Path) -> None:
     assert [line["description"] for line in lines] == ["flat inst", "zero"]
     assert lines[1] == {"time": entry.time, "description": "zero", "note": "before alignment",
                         "clipped": 3, "values": [0.25] * 648}
+
+
+def test_a_change_of_exactly_one_step_is_one_step() -> None:
+    """Rounding never splits a change of max_step into two steps."""
+    start = np.full(648, 0.5609646532141161 - 0.05)
+    assert len(ramp(start, start + 0.05, 0.05)) == 1

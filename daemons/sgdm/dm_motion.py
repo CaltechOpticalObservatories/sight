@@ -18,6 +18,8 @@ from bmc_dm import ActuatorMap, FloatArray
 
 HISTORY_PREFIX: Final = "commands_"
 HISTORY_SUFFIX: Final = ".jsonl"
+# Rounding slack, so a change of exactly max_step is one step, not two
+STEP_TOLERANCE: Final = 1e-9
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ def ramp(start: FloatArray, target: FloatArray, max_step: float) -> list[FloatAr
     """Return evenly spaced commands from start to target, each moving no actuator by more
     than max_step; the last is target itself, also when nothing changes."""
     change = target - start
-    count = max(1, math.ceil(float(np.max(np.abs(change))) / max_step))
+    count = max(1, math.ceil(float(np.max(np.abs(change))) / max_step - STEP_TOLERANCE))
     return [start + change * (step / count) for step in range(1, count)] + [target]
 
 

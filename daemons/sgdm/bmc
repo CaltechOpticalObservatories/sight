@@ -10,7 +10,8 @@ Commands are absolute and normalized: 0 is 0 V and 1 is the profile's vlim. Ever
 is clipped to the soft limits, refused if neighboring actuators would differ by more than
 maxneighborstep, and sent as a ramp of steps no larger than rampstep. zero, safe,
 disconnect and service stop all ramp to zero; the SDK zeroes the mirror again as it closes.
-Each command is logged and appended to a daily history file.
+Each command is logged and appended to a daily history file. Shapes come from the driver's
+versioned shapes folder or from the daemon's own saved folder, where saveshape writes.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
@@ -20,28 +21,39 @@ Usage:
 """
 import argparse
 import dataclasses
+import subprocess
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+import bmc_dm
 import numpy as np
 from bmc_dm import (
     LAST_COMMAND_FILE,
+    SHAPE_SUFFIXES,
+    ActuatorMap,
     BmcDmController,
     DMConfig,
     DMError,
     FloatArray,
     MirrorState,
+    read_shape,
 )
+from dm_commands import parse_terms, pattern_surface, poke_surface, zernike_surface
 from dm_motion import Checked, MotionLimits, check, max_neighbor_step, ramp, record
+from dm_shapes import ShapeStore
+from libby.keyword import Field
 
 from sight.driverdaemon import SightDriverDaemon
 
 # Relative paths in the config resolve against the checkout the daemon runs from
 REPO_DIR: Final = Path(__file__).resolve().parents[2]
+DRIVER_DIR: Final = Path(bmc_dm.__file__).resolve().parent
 STATE_DIR: Final = Path("/var/lib/sight/bmc")
+SAVED_SHAPES_FOLDER: Final = "shapes"
 HISTORY_DIR: Final = Path("/var/log/sight/sgdm_bmc")
 # Interim values until BMC gives a neighbor limit: just above every listed flat's largest
 # neighbor step, so BMC's factory flat (0.241) stays refused
@@ -53,6 +65,11 @@ COMMAND_TIMEOUT_S: Final = 30.0
 VALUE_SEPARATOR: Final = ","
 LIST_SEPARATOR: Final = ";"
 NO_SENSOR: Final = "not enforced: no sensor"
+ZERO_BIAS: Final = "zero"
+GIT_TIMEOUT_S: Final = 5.0
+UNKNOWN_COMMIT: Final = "unknown"
+
+type SurfaceBuilder = Callable[[ActuatorMap, list[tuple[int, float]]], FloatArray]
 
 
 def _started[Part](part: Part | None, what: str) -> Part:
@@ -82,6 +99,42 @@ def _pair(values: FloatArray, scale: float = 1.0) -> str:
     return VALUE_SEPARATOR.join(f"{value * scale:.4f}" for value in (values.min(), values.max()))
 
 
+def _commit(folder: Path) -> str:
+    """Return the git commit checked out in folder, or 'unknown'."""
+    try:
+        result = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"],
+                                capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
+                                check=True)
+    except (OSError, subprocess.SubprocessError):
+        return UNKNOWN_COMMIT
+    return result.stdout.strip()
+
+
+def _array(value: Any, shape: tuple[int, ...], what: str) -> FloatArray:
+    """Return value as a float array of shape, or raise naming what it should be."""
+    try:
+        array = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{what} must be numbers: {error}") from error
+    if array.shape != shape:
+        raise ValueError(f"{what} must have shape {shape}, got {array.shape}")
+    return array
+
+
+def _terms_problem(text: str, what: str) -> str | None:
+    try:
+        parse_terms(text, what)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _check_command(value: Mapping[str, Any]) -> str | None:
+    if ("values" in value) == ("surface" in value):
+        return "give exactly one of values (648) and surface (28 x 28)"
+    return None
+
+
 def _no_humidity_sensor() -> float:
     raise RuntimeError(f"no humidity sensor is fitted; the interlock is {NO_SENSOR}")
 
@@ -93,6 +146,7 @@ class LastCommand:
     description: str = ""
     clipped: int = 0
     flat: str = ""
+    shape: str = ""
 
     def summary(self) -> str:
         """The description, with the clipped count when there was one."""
@@ -101,7 +155,8 @@ class LastCommand:
         return self.description
 
 
-class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
+# One attribute per part on_start builds from the config, plus the lock, bias and last command
+class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-instance-attributes
     """Daemon that owns the BMC DM and exposes it as libby keywords."""
 
     def __init__(self) -> None:
@@ -110,6 +165,9 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._dm: BmcDmController | None = None
         self._limits: MotionLimits | None = None
         self._history_dir: Path | None = None
+        self._shapes: ShapeStore | None = None
+        # A flat name or ZERO_BIAS, under poke, zernike and pattern
+        self._bias = ZERO_BIAS
         # Serializes commands, ramps and connection changes; the last write wins
         self._lock = threading.RLock()
         self._last = LastCommand()
@@ -129,13 +187,19 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         """The folder of daily command history files."""
         return _started(self._history_dir, "command history")
 
+    @property
+    def shapes(self) -> ShapeStore:
+        """The versioned and saved shapes."""
+        return _started(self._shapes, "shape store")
+
     def on_start(self) -> None:
         """Build the driver from config, register keywords, then connect without sending.
 
         A bad config or an unusable state folder stops the daemon; a mirror that cannot be
         opened does not, so its keywords stay available and isconnected can retry.
         """
-        self._dm = BmcDmController(self._driver_config(), log=True)
+        state_dir = self._state_dir()
+        self._dm = BmcDmController(self._driver_config(state_dir), log=True)
         # SightDriverDaemon expects the driver in controller, set once config is loaded
         self.controller = self._dm  # pylint: disable=attribute-defined-outside-init
         self._limits = MotionLimits(
@@ -146,11 +210,16 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
             dwell_s=_number(self.get_config("ramp.dwell_s", RAMP_DWELL_S), "ramp.dwell_s"))
         self._history_dir = _path(self.get_config("history_dir", str(HISTORY_DIR)),
                                   "history_dir")
+        self._shapes = ShapeStore(self._dm.actuator_map, self._dm.config.shapes_path,
+                                  state_dir / SAVED_SHAPES_FOLDER)
+        self._bias = self._dm.config.default_flat or ZERO_BIAS
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_limit_keywords()
         self._register_flat_keywords()
         self._register_command_keywords()
+        self._register_shape_keywords()
+        self._register_pattern_keywords()
         self._register_report_keywords()
         self._register_interlock_keywords()
         try:
@@ -162,7 +231,17 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         """Ramp to zero and disconnect; failures are logged, as nobody is left to ask."""
         self._close()
 
-    def _driver_config(self) -> DMConfig:
+    def _state_dir(self) -> Path:
+        """Create and return the folder for the last command and saved shapes."""
+        state_dir = _path(self.get_config("state_dir", str(STATE_DIR)), "state_dir")
+        try:
+            state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise RuntimeError(f"cannot create state_dir {state_dir}: {error}; the sight@ unit "
+                               "needs StateDirectory=sight") from error
+        return state_dir
+
+    def _driver_config(self, state_dir: Path) -> DMConfig:
         """Load the driver config, keeping its last command in the state folder.
 
         The checkout is not the daemon's to write, and the driver logs into this daemon's log.
@@ -170,12 +249,6 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         settings = self.get_config("hardware") or {}
         if not isinstance(settings, Mapping):
             raise TypeError("hardware must be a mapping with the driver config's path")
-        state_dir = _path(self.get_config("state_dir", str(STATE_DIR)), "state_dir")
-        try:
-            state_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            raise RuntimeError(f"cannot create state_dir {state_dir}: {error}; the sight@ unit "
-                               "needs StateDirectory=sight") from error
         config = DMConfig.load(_path(settings.get("config"), "hardware.config"))
         return dataclasses.replace(config, last_command_path=state_dir / LAST_COMMAND_FILE,
                                    logfile=self.driver_logfile())
@@ -265,6 +338,84 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                          description="Ramp to the last command, after connect the one saved "
                                      "by the last session.")
 
+    def _register_shape_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("shapes",
+                        getter=lambda: LIST_SEPARATOR.join(self.shapes.names()),
+                        description=f"Versioned and saved shapes, separated by "
+                                    f"'{LIST_SEPARATOR}'.")
+        registry.string("shape",
+                        getter=lambda: self._last.shape,
+                        setter=self._apply_shape,
+                        timeout_s=COMMAND_TIMEOUT_S,
+                        description="Write a shape's name, or an absolute path to a .npy "
+                                    "surface or vector or a .txt vector, to ramp to it; reads "
+                                    "the shape last applied, empty after any other command.")
+        registry.dict("command",
+                      getter=lambda: {"values": self._mirror_vector().tolist()},
+                      setter=self._apply_command,
+                      fields={"values": Field("any", required=False,
+                                              description="648 values in actuator order"),
+                              "surface": Field("any", required=False,
+                                               description="28 x 28 surface"),
+                              "note": Field("string", required=False,
+                                            description="Why, for the history")},
+                      validator=_check_command,
+                      timeout_s=COMMAND_TIMEOUT_S,
+                      description="Write values or a surface to ramp to it, with an optional "
+                                  "note; reads the values on the mirror.")
+        registry.dict("actuator",
+                      setter=self._apply_actuator,
+                      fields={"index": "int", "value": "float"},
+                      timeout_s=COMMAND_TIMEOUT_S,
+                      description="Ramp one actuator (index 0 to 647) to value; the rest stay "
+                                  "as they are.")
+        registry.dict("saveshape",
+                      setter=self._save_shape,
+                      fields={"name": "string",
+                              "note": Field("string", required=False,
+                                            description="What the shape is for")},
+                      validator=lambda value: self.shapes.check_new_name(value["name"]),
+                      description="Save what the mirror holds as a new shape in the saved "
+                                  "folder, with a sidecar saying where it came from; refuses "
+                                  "a name either folder has.")
+
+    def _register_pattern_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("bias",
+                        getter=lambda: self._bias,
+                        setter=self._set_bias,
+                        validator=self._check_bias,
+                        description=f"Shape poke, zernike and pattern add to: a flat's name "
+                                    f"or '{ZERO_BIAS}'. Starts at the default flat.")
+        registry.string("poke",
+                        setter=lambda text: self._apply_terms(text, "actuator", poke_surface,
+                                                              "poke"),
+                        validator=lambda text: _terms_problem(text, "actuator"),
+                        timeout_s=COMMAND_TIMEOUT_S,
+                        description=f"Ramp to the bias plus 'actuator,amplitude' pokes "
+                                    f"separated by '{LIST_SEPARATOR}'.")
+        registry.string("zernike",
+                        setter=lambda text: self._apply_terms(text, "noll", zernike_surface,
+                                                              "zernike"),
+                        validator=lambda text: _terms_problem(text, "noll"),
+                        timeout_s=COMMAND_TIMEOUT_S,
+                        description=f"Ramp to the bias plus 'noll,amplitude' Zernikes "
+                                    f"separated by '{LIST_SEPARATOR}', each but piston scaled "
+                                    "to a peak-to-valley of 1.")
+        registry.dict("pattern",
+                      setter=self._apply_pattern,
+                      fields={"name": Field("string",
+                                            description="grid, rows, columns, crosshair, "
+                                                        "letter_f or edge"),
+                              "amplitude": "float",
+                              "parameters": Field("any", required=False,
+                                                  description="The pattern's arguments, e.g. "
+                                                              "row, column, spacing for grid")},
+                      timeout_s=COMMAND_TIMEOUT_S,
+                      description="Ramp to the bias plus amplitude times one of the driver's "
+                                  "patterns.")
+
     def _register_report_keywords(self) -> None:
         registry = self.keyword_registry
         registry.string("mirrorstate",
@@ -346,7 +497,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _apply_flat(self, name: str) -> None:
         flat = self.dm.actuator_map.to_vector(self.dm.config.flats[name])
-        self._send(flat, f"flat {name}", flat=name)
+        self._send(flat, LastCommand(f"flat {name}", flat=name))
 
     def _flatten(self) -> None:
         name = self.dm.config.default_flat
@@ -354,16 +505,93 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
             raise RuntimeError("the driver config has no default flat")
         self._apply_flat(name)
 
+    def _apply_shape(self, value: str) -> None:
+        if "/" in value or Path(value).suffix in SHAPE_SUFFIXES:
+            path = Path(value).expanduser()
+            if not path.is_absolute():
+                raise ValueError(f"give a shape name or an absolute path, got {value!r}")
+            surface = read_shape(path, self.dm.actuator_map)
+        else:
+            surface = self.shapes.read(value)
+        self._send(self.dm.actuator_map.to_vector(surface),
+                   LastCommand(f"shape {value}", shape=value))
+
+    def _apply_command(self, value: Mapping[str, Any]) -> None:
+        actuator_map = self.dm.actuator_map
+        if "values" in value:
+            vector = _array(value["values"], (actuator_map.num_actuators,), "values")
+        else:
+            vector = actuator_map.to_vector(_array(value["surface"], actuator_map.shape,
+                                                   "surface"))
+        self._send(vector, LastCommand("command"), note=value.get("note", ""))
+
+    def _apply_actuator(self, value: Mapping[str, Any]) -> None:
+        index, amount = value["index"], value["value"]
+        count = self.dm.actuator_map.num_actuators
+        if not 0 <= index < count:
+            raise ValueError(f"actuator {index} is not 0 to {count - 1}")
+        with self._lock:
+            target = self._mirror_vector().copy()
+            target[index] = amount
+            self._send(target, LastCommand(f"actuator {index} to {amount:.4f}"))
+
+    def _check_bias(self, name: str) -> str | None:
+        if name == ZERO_BIAS or name in self.dm.config.flats:
+            return None
+        return f"bias must be {ZERO_BIAS!r} or a flat, one of {sorted(self.dm.config.flats)}"
+
+    def _set_bias(self, name: str) -> None:
+        self._bias = name
+        self.logger.info("Bias for poke, zernike and pattern: %s", name)
+
+    def _bias_surface(self) -> FloatArray:
+        if self._bias == ZERO_BIAS:
+            return np.zeros(self.dm.actuator_map.shape)
+        return self.dm.config.flats[self._bias]
+
+    def _apply_terms(self, text: str, what: str, build: SurfaceBuilder, keyword: str) -> None:
+        bias, actuator_map = self._bias, self.dm.actuator_map
+        surface = self._bias_surface() + build(actuator_map, parse_terms(text, what))
+        self._send(actuator_map.to_vector(surface), LastCommand(f"{keyword} {text} on {bias}"))
+
+    def _apply_pattern(self, value: Mapping[str, Any]) -> None:
+        name, amplitude = value["name"], value["amplitude"]
+        parameters = value.get("parameters", {})
+        if not isinstance(parameters, dict):
+            raise TypeError(f"pattern parameters must be a dict, got {parameters!r}")
+        bias, actuator_map = self._bias, self.dm.actuator_map
+        surface = self._bias_surface() + pattern_surface(actuator_map, name, amplitude,
+                                                         parameters)
+        arguments = f" {parameters}" if parameters else ""
+        self._send(actuator_map.to_vector(surface),
+                   LastCommand(f"pattern {name} {amplitude}{arguments} on {bias}"))
+
+    def _save_shape(self, value: Mapping[str, Any]) -> None:
+        with self._lock:
+            vector = self._mirror_vector()
+            sidecar = {
+                "time": datetime.now(UTC).isoformat(timespec="seconds"),
+                "note": value.get("note", ""),
+                "last_command": self._last.summary(),
+                "config": self.dm.config.name,
+                "soft_limits": list(self.dm.config.soft_limits),
+                "max_neighbor_step": max_neighbor_step(self.dm.actuator_map, vector),
+                "sight_commit": _commit(REPO_DIR),
+                "driver_commit": _commit(DRIVER_DIR),
+            }
+        path = self.shapes.save(value["name"], self.dm.actuator_map.to_surface(vector), sidecar)
+        self.logger.info("Saved shape %s to %s", value["name"], path)
+
     def _zero(self) -> None:
-        self._send(np.zeros(self.dm.actuator_map.num_actuators), "zero")
+        self._send(np.zeros(self.dm.actuator_map.num_actuators), LastCommand("zero"))
 
     def _restore(self) -> None:
         with self._lock:
-            self._send(self.dm.get_vector(), "restore")
+            self._send(self.dm.get_vector(), LastCommand("restore"))
 
-    def _send(self, target: FloatArray, description: str, *, note: str = "",
-              flat: str = "") -> None:
-        """Check a command, ramp the mirror to it and record it; a refusal sends nothing."""
+    def _send(self, target: FloatArray, label: LastCommand, note: str = "") -> None:
+        """Check a command, ramp the mirror to it and record it under label; a refusal sends
+        nothing."""
         with self._lock:
             start = self._mirror_vector()
             checked = check(self.dm.actuator_map, target, self.dm.config.soft_limits,
@@ -373,16 +601,17 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                 if index:
                     time.sleep(self.limits.dwell_s)
                 self.dm.set_vector(step)
-            self._last = LastCommand(description, checked.clipped, flat)
-            self._record(description, note, checked, len(steps))
+            self._last = dataclasses.replace(label, clipped=checked.clipped)
+            self._record(label.description, note, checked, len(steps))
 
     def _record(self, description: str, note: str, checked: Checked, steps: int) -> None:
         """Log a sent command and append it to the history, in the order sent."""
         if checked.clipped:
             self.logger.warning("Clipped %d of %d values to %s in %s", checked.clipped,
                                 checked.vector.size, self.dm.config.soft_limits, description)
-        self.logger.info("Sent %s in %d steps: %s, largest neighbor step %.3f", description,
-                         steps, _pair(checked.vector), checked.neighbor_step)
+        self.logger.info("Sent %s in %d steps: %s, largest neighbor step %.3f%s", description,
+                         steps, _pair(checked.vector), checked.neighbor_step,
+                         f" ({note})" if note else "")
         try:
             record(self.history_dir, description, note, checked)
         except OSError as error:

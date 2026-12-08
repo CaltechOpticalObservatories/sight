@@ -5,6 +5,7 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
+import bmc_dm
 import numpy as np
 import pytest
 import yaml
@@ -29,7 +30,7 @@ def _flat(name: str) -> np.ndarray:
 
 def _assert_ramped(sent: list[list[float]], start: np.ndarray, target: np.ndarray) -> None:
     """The commands step from start to target, no actuator moving more than STEP at once."""
-    count = max(1, math.ceil(float(np.max(np.abs(target - start))) / STEP))
+    count = max(1, math.ceil(float(np.max(np.abs(target - start))) / STEP - 1e-9))
     assert len(sent) == count
     assert np.abs(np.diff([start, *sent], axis=0)).max() <= STEP + 1e-12
     np.testing.assert_allclose(sent[-1], target)
@@ -208,3 +209,144 @@ def test_humidity_interlock_placeholder(started: Started) -> None:
     reply = keyword["humidity"].handle({})
     assert not reply["ok"] and "no humidity sensor" in reply["error"]
     assert get(keyword["humidityinterlock"]) == "not enforced: no sensor"
+
+
+def _sent_since(count: int) -> list[list[float]]:
+    return _sdk().sent[count:]
+
+
+def test_command_values_and_surface(started: Started, tmp_path: pathlib.Path) -> None:
+    """command takes 648 values or a surface, reads the values back, and keeps its note."""
+    _daemon, keyword = started
+    half = 0.5 * _flat("inst")
+    assert put(keyword["command"], {"values": half.tolist(), "note": "half flat"})["ok"]
+    _assert_ramped(_sdk().sent, np.zeros(648), half)
+    np.testing.assert_allclose(get(keyword["command"])["values"], half)
+    before = len(_sdk().sent)
+    piston = np.where(INST.actuator_map.mask, 0.2, 0.0)
+    assert put(keyword["command"], {"surface": piston.tolist()})["ok"]
+    _assert_ramped(_sent_since(before), half, np.full(648, 0.2))
+    (history,) = (tmp_path / "history").glob("commands_*.jsonl")
+    notes = [json.loads(line)["note"] for line in history.read_text(encoding="utf-8").splitlines()]
+    assert notes == ["half flat", ""]
+
+
+@pytest.mark.parametrize(("value", "error"), [
+    ({}, "exactly one of values"),
+    ({"values": [0.0] * 648, "surface": [[0.0] * 28] * 28}, "exactly one of values"),
+    ({"values": [0.0] * 647}, "values must have shape (648,)"),
+    ({"surface": "flat"}, "surface must be numbers"),
+    ({"values": [0.0] * 648, "extra": 1}, "extra"),
+])
+def test_command_refusals(started: Started, value: dict[str, Any], error: str) -> None:
+    """Both, neither, the wrong size, non-numbers and unknown fields send nothing."""
+    _daemon, keyword = started
+    reply = put(keyword["command"], value)
+    assert not reply["ok"] and error in reply["error"], reply
+    assert not _sdk().sent
+
+
+def test_actuator_moves_one_and_keeps_the_rest(started: Started) -> None:
+    """actuator changes one value of the shape held; a sharp one is refused by the guard."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    inst, before = _flat("inst"), len(_sdk().sent)
+    assert put(keyword["actuator"], {"index": 309, "value": inst[309] + 0.05})["ok"]
+    (sent,) = _sent_since(before)
+    assert np.flatnonzero(np.asarray(sent) != inst).tolist() == [309]
+    assert get(keyword["lastcommand"]) == f"actuator 309 to {inst[309] + 0.05:.4f}"
+    for value, error in (({"index": 648, "value": 0.1}, "actuator 648 is not 0 to 647"),
+                         ({"index": 309, "value": 0.9}, "exceeds maxneighborstep")):
+        reply = put(keyword["actuator"], value)
+        assert not reply["ok"] and error in reply["error"], reply
+    assert len(_sdk().sent) == before + 1
+
+
+def test_poke_on_the_bias(started: Started) -> None:
+    """poke adds to the bias, the default flat at start or zero once chosen."""
+    _daemon, keyword = started
+    assert get(keyword["bias"]) == "inst"
+    assert put(keyword["poke"], "309,0.05")["ok"]
+    expected = _flat("inst")
+    expected[309] += 0.05
+    np.testing.assert_allclose(_sdk().sent[-1], expected)
+    assert get(keyword["lastcommand"]) == "poke 309,0.05 on inst"
+    assert put(keyword["bias"], "zero")["ok"]
+    assert put(keyword["poke"], "309,0.1;310,0.1")["ok"]
+    np.testing.assert_allclose(np.flatnonzero(_sdk().sent[-1]), [309, 310])
+    for name, value, error in (("bias", "nonesuch", "bias must be 'zero' or a flat"),
+                               ("poke", "309", "actuator,amplitude"),
+                               ("poke", "309,0.5", "exceeds maxneighborstep")):
+        reply = put(keyword[name], value)
+        assert not reply["ok"] and error in reply["error"], reply
+
+
+def test_zernike_on_the_bias(started: Started, monkeypatch: pytest.MonkeyPatch) -> None:
+    """zernike sums basis terms onto the bias; without poppy it says what to install."""
+    _daemon, keyword = started
+    pistons = np.stack([np.where(INST.actuator_map.mask, 0.1 * (k + 1), 0.0) for k in range(4)])
+    monkeypatch.setattr(bmc_dm, "zernike_basis", lambda _map, max_noll: pistons[:max_noll])
+    assert put(keyword["bias"], "zero")["ok"]
+    assert put(keyword["zernike"], "2,0.5;4,0.25")["ok"]
+    np.testing.assert_allclose(_sdk().sent[-1], np.full(648, 0.5 * 0.2 + 0.25 * 0.4))
+
+    def missing(_map: Any, _max_noll: int) -> None:
+        raise ModuleNotFoundError("No module named 'poppy'")
+    monkeypatch.setattr(bmc_dm, "zernike_basis", missing)
+    reply = put(keyword["zernike"], "4,0.1")
+    assert not reply["ok"] and "--extra zernike" in reply["error"]
+
+
+def test_pattern_on_the_bias(started: Started) -> None:
+    """pattern scales a driver pattern onto the bias; sharp or bad ones send nothing."""
+    _daemon, keyword = started
+    assert put(keyword["bias"], "zero")["ok"]
+    grid = {"name": "grid", "amplitude": 0.1,
+            "parameters": {"row": 0, "column": 0, "spacing": 4}}
+    assert put(keyword["pattern"], grid)["ok"]
+    expected = 0.1 * bmc_dm.grid(INST.actuator_map, 0, 0, 4)
+    np.testing.assert_allclose(_sdk().sent[-1], INST.actuator_map.to_vector(expected))
+    before = len(_sdk().sent)
+    for value, error in (({"name": "letter_f", "amplitude": 0.2}, "exceeds maxneighborstep"),
+                         ({"name": "grid", "amplitude": 0.1}, "pattern grid parameters"),
+                         ({"name": "edge", "amplitude": 0.1, "parameters": [1]},
+                          "parameters must be a dict")):
+        reply = put(keyword["pattern"], value)
+        assert not reply["ok"] and error in reply["error"], reply
+    assert len(_sdk().sent) == before
+
+
+def test_saveshape_then_apply_it_by_name(started: Started, tmp_path: pathlib.Path) -> None:
+    """A saved shape lands in the state folder with its sidecar and applies by name."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["saveshape"], {"name": "inst_copy", "note": "test"})["ok"]
+    saved = tmp_path / "state" / "shapes"
+    np.testing.assert_allclose(np.load(saved / "inst_copy.npy"), INST.flats["inst"])
+    sidecar = json.loads((saved / "inst_copy.json").read_text(encoding="utf-8"))
+    assert sidecar["note"] == "test" and sidecar["last_command"] == "flat inst"
+    assert sidecar["config"] == "Sight DM" and sidecar["soft_limits"] == [0.0, 0.98]
+    assert {"time", "max_neighbor_step", "sight_commit", "driver_commit"} <= sidecar.keys()
+    assert "inst_copy" in get(keyword["shapes"]).split(";")
+    reply = put(keyword["saveshape"], {"name": "inst_copy"})
+    assert not reply["ok"] and "exists already" in reply["error"]
+    assert put(keyword["zero"], True)["ok"]
+    before = len(_sdk().sent)
+    assert put(keyword["shape"], "inst_copy")["ok"]
+    _assert_ramped(_sent_since(before), np.zeros(648), _flat("inst"))
+    assert get(keyword["shape"]) == "inst_copy" and get(keyword["flat"]) == ""
+
+
+def test_shape_from_an_absolute_path(started: Started, tmp_path: pathlib.Path) -> None:
+    """A .txt vector applies by absolute path; relative paths and unknown names are refused."""
+    _daemon, keyword = started
+    path = tmp_path / "piston.txt"
+    np.savetxt(path, np.full(648, 0.1))
+    assert put(keyword["shape"], str(path))["ok"]
+    np.testing.assert_allclose(_sdk().sent[-1], np.full(648, 0.1))
+    assert get(keyword["shape"]) == str(path)
+    before = len(_sdk().sent)
+    for value, error in (("piston.txt", "absolute path"), ("nonesuch", "no shape 'nonesuch'")):
+        reply = put(keyword["shape"], value)
+        assert not reply["ok"] and error in reply["error"], reply
+    assert len(_sdk().sent) == before
