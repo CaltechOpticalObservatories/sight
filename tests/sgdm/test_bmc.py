@@ -466,6 +466,18 @@ def test_takeover_reads_only(closing: Started, cards: pathlib.Path) -> None:
     assert put(keyword["flatten"], True)["ok"]
 
 
+def test_release_after_a_disconnect_in_between(closing: Started,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client disconnecting while release waits on the routine runner still ends released."""
+    daemon, keyword = closing
+    assert put(keyword["flatten"], True)["ok"]
+    # The other client's disconnect lands while release is stopping routines
+    monkeypatch.setattr(daemon, "_stop_routine",
+                        lambda _why, return_to_bias=False: daemon.dm.disconnect())
+    assert put(keyword["release"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "released" and _sdk().close_count == 1
+
+
 def test_restart_stays_released(make_daemon: Callable[[dict[str, Any]], Any],
                                 bmc_config: dict[str, Any]) -> None:
     """A daemon stopped while released leaves the mirror alone and starts released."""

@@ -873,6 +873,10 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._stop_routine("release" if release else "disconnect")
         with self._lock:
             if not self._connected():
+                # Another client disconnected after release checked: the card is closed
+                # already, so it is released all the same
+                if release:
+                    self._mark_released()
                 return []
             self._save_restore_point(self._mirror_vector())
             try:
@@ -886,10 +890,13 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                 failures.append(f"could not close the mirror: {error}")
             self._last = LastCommand()
             if release and not self._connected():
-                (_started(self._state, "state folder") / RELEASED_MARKER).touch()
+                self._mark_released()
         for failure in failures:
             self.logger.error("Disconnect: %s", failure)
         return failures
+
+    def _mark_released(self) -> None:
+        (_started(self._state, "state folder") / RELEASED_MARKER).touch()
 
     def _shutdown(self) -> None:
         """Stop the daemon; on_stop ramps to zero and disconnects."""
