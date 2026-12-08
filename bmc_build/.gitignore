@@ -1,0 +1,7 @@
+# Made on the RTC by the build and the scripts; BMC's SDK and mirror files are not ours
+# to publish (bmc_files.sha256 records the mirror files)
+venv/
+sdk/
+logs/
+dummy/
+bmc_files/

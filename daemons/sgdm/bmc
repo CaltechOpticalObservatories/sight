@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""
+Daemon for the SIGHT deformable mirror, a BMC kilo-DM (648 actuators) on PCIe card 1.
+
+For calibrations and everyday engineering; the RTC's fast control is separate. It is the
+only process that opens the mirror while it runs. Connecting only reads: the command saved
+by the last session is loaded, and restore, flatten or zero is the operator's choice.
+
+Commands are absolute and normalized: 0 is 0 V and 1 is the profile's vlim. Every command
+is clipped to the soft limits, refused if neighboring actuators would differ by more than
+maxneighborstep, and sent as a ramp of steps no larger than rampstep. zero, safe,
+disconnect and service stop all ramp to zero; the SDK zeroes the mirror again as it closes.
+Each command is logged and appended to a daily history file.
+
+Keyword names are lowercase letters only; states start with 'is', and units are in each
+keyword's metadata rather than its name.
+
+Usage:
+    daemons/sgdm/bmc -c config/sgdm/sgdm_bmc.yaml
+"""
+import argparse
+import dataclasses
+import threading
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+from bmc_dm import (
+    LAST_COMMAND_FILE,
+    BmcDmController,
+    DMConfig,
+    DMError,
+    FloatArray,
+    MirrorState,
+)
+from dm_motion import Checked, MotionLimits, check, max_neighbor_step, ramp, record
+
+from sight.driverdaemon import SightDriverDaemon
+
+# Relative paths in the config resolve against the checkout the daemon runs from
+REPO_DIR: Final = Path(__file__).resolve().parents[2]
+STATE_DIR: Final = Path("/var/lib/sight/bmc")
+HISTORY_DIR: Final = Path("/var/log/sight/sgdm_bmc")
+# Interim values until BMC gives a neighbor limit: just above every listed flat's largest
+# neighbor step, so BMC's factory flat (0.241) stays refused
+MAX_NEIGHBOR_STEP: Final = 0.15
+RAMP_STEP: Final = 0.05
+RAMP_DWELL_S: Final = 0.01
+CONNECT_TIMEOUT_S: Final = 30.0
+COMMAND_TIMEOUT_S: Final = 30.0
+VALUE_SEPARATOR: Final = ","
+LIST_SEPARATOR: Final = ";"
+NO_SENSOR: Final = "not enforced: no sensor"
+
+
+def _started[Part](part: Part | None, what: str) -> Part:
+    """Return a part on_start builds from the config, or raise if it has not run."""
+    if part is None:
+        raise RuntimeError(f"the {what} is not configured; the daemon has not started")
+    return part
+
+
+def _number(value: Any, where: str) -> float:
+    """Return value as a float, or raise naming the config key."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(f"{where} must be a number, got {value!r}")
+    return float(value)
+
+
+def _path(value: Any, where: str) -> Path:
+    """Return a config path, relative ones resolved against the checkout."""
+    if not isinstance(value, str) or not value:
+        raise TypeError(f"{where} must be a path, got {value!r}")
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else REPO_DIR / path
+
+
+def _pair(values: FloatArray, scale: float = 1.0) -> str:
+    """Return the smallest and largest value as 'min,max'."""
+    return VALUE_SEPARATOR.join(f"{value * scale:.4f}" for value in (values.min(), values.max()))
+
+
+def _no_humidity_sensor() -> float:
+    raise RuntimeError(f"no humidity sensor is fitted; the interlock is {NO_SENSOR}")
+
+
+@dataclasses.dataclass(frozen=True)
+class LastCommand:
+    """What the daemon sent last, for the reports."""
+
+    description: str = ""
+    clipped: int = 0
+    flat: str = ""
+
+    def summary(self) -> str:
+        """The description, with the clipped count when there was one."""
+        if self.clipped:
+            return f"{self.description} ({self.clipped} clipped)"
+        return self.description
+
+
+class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
+    """Daemon that owns the BMC DM and exposes it as libby keywords."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Built in on_start, once libby has loaded the config
+        self._dm: BmcDmController | None = None
+        self._limits: MotionLimits | None = None
+        self._history_dir: Path | None = None
+        # Serializes commands, ramps and connection changes; the last write wins
+        self._lock = threading.RLock()
+        self._last = LastCommand()
+
+    @property
+    def dm(self) -> BmcDmController:
+        """The mirror driver, built from the driver config the hardware section names."""
+        return _started(self._dm, "mirror")
+
+    @property
+    def limits(self) -> MotionLimits:
+        """The guard and ramp settings."""
+        return _started(self._limits, "guard and ramp")
+
+    @property
+    def history_dir(self) -> Path:
+        """The folder of daily command history files."""
+        return _started(self._history_dir, "command history")
+
+    def on_start(self) -> None:
+        """Build the driver from config, register keywords, then connect without sending.
+
+        A bad config or an unusable state folder stops the daemon; a mirror that cannot be
+        opened does not, so its keywords stay available and isconnected can retry.
+        """
+        self._dm = BmcDmController(self._driver_config(), log=True)
+        # SightDriverDaemon expects the driver in controller, set once config is loaded
+        self.controller = self._dm  # pylint: disable=attribute-defined-outside-init
+        self._limits = MotionLimits(
+            max_neighbor_step=_number(self.get_config("guard.max_neighbor_step",
+                                                      MAX_NEIGHBOR_STEP),
+                                      "guard.max_neighbor_step"),
+            ramp_step=_number(self.get_config("ramp.max_step", RAMP_STEP), "ramp.max_step"),
+            dwell_s=_number(self.get_config("ramp.dwell_s", RAMP_DWELL_S), "ramp.dwell_s"))
+        self._history_dir = _path(self.get_config("history_dir", str(HISTORY_DIR)),
+                                  "history_dir")
+        self._register_daemon_keywords()
+        self._register_identity_keywords()
+        self._register_limit_keywords()
+        self._register_flat_keywords()
+        self._register_command_keywords()
+        self._register_report_keywords()
+        self._register_interlock_keywords()
+        try:
+            self._connect()
+        except DMError as error:
+            self.logger.warning("Mirror not available (%s); starting disconnected", error)
+
+    def on_stop(self) -> None:
+        """Ramp to zero and disconnect; failures are logged, as nobody is left to ask."""
+        self._close()
+
+    def _driver_config(self) -> DMConfig:
+        """Load the driver config, keeping its last command in the state folder.
+
+        The checkout is not the daemon's to write, and the driver logs into this daemon's log.
+        """
+        settings = self.get_config("hardware") or {}
+        if not isinstance(settings, Mapping):
+            raise TypeError("hardware must be a mapping with the driver config's path")
+        state_dir = _path(self.get_config("state_dir", str(STATE_DIR)), "state_dir")
+        try:
+            state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise RuntimeError(f"cannot create state_dir {state_dir}: {error}; the sight@ unit "
+                               "needs StateDirectory=sight") from error
+        config = DMConfig.load(_path(settings.get("config"), "hardware.config"))
+        return dataclasses.replace(config, last_command_path=state_dir / LAST_COMMAND_FILE,
+                                   logfile=self.driver_logfile())
+
+    def _register_daemon_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.bool("isconnected",
+                      getter=self._connected,
+                      setter=self._set_connected,
+                      timeout_s=CONNECT_TIMEOUT_S,
+                      description="Daemon's connection to the mirror; write true to connect "
+                                  "(nothing is sent), false to ramp to zero and disconnect.")
+        registry.string("status",
+                        getter=self._status,
+                        description="Mirror state, command range, largest neighbor step and "
+                                    "last command, or 'off: not connected'.")
+        registry.trigger("safe",
+                         action=self._zero,
+                         timeout_s=COMMAND_TIMEOUT_S,
+                         description="Ramp every actuator to zero; stays connected.")
+        registry.trigger("shutdown",
+                         action=self._shutdown,
+                         description="Ramp to zero, disconnect and stop this daemon.")
+
+    def _register_identity_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("serialnumber",
+                        getter=lambda: self.dm.config.serial_number or "",
+                        description="Mirror serial number, from the driver config.")
+        registry.string("configname",
+                        getter=lambda: self.dm.config.name,
+                        description="Name of the driver config the daemon runs.")
+        registry.int("actuators",
+                     getter=lambda: self.dm.actuator_map.num_actuators,
+                     description="Number of actuators.")
+        registry.float("vlim",
+                       getter=self._vlim,
+                       units="V",
+                       description="Voltage a command of 1 gives, from BMC's profile.")
+
+    def _register_limit_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.float("minimum",
+                       getter=lambda: self.dm.config.soft_limits[0],
+                       description="Lower soft limit; lower values are clipped to it.")
+        registry.float("maximum",
+                       getter=lambda: self.dm.config.soft_limits[1],
+                       description="Upper soft limit; higher values are clipped to it.")
+        registry.float("maxneighborstep",
+                       getter=lambda: self.limits.max_neighbor_step,
+                       description="Largest difference between grid neighbors a command may "
+                                   "have after clipping; larger ones are refused.")
+        registry.float("rampstep",
+                       getter=lambda: self.limits.ramp_step,
+                       description="Largest change of any actuator in one ramp step.")
+
+    def _register_flat_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("flats",
+                        getter=lambda: LIST_SEPARATOR.join(sorted(self.dm.config.flats)),
+                        description=f"Flats in the driver config, separated by "
+                                    f"'{LIST_SEPARATOR}'.")
+        registry.string("defaultflat",
+                        getter=lambda: self.dm.config.default_flat or "",
+                        description="The flat flatten applies; empty without one.")
+        registry.trigger("flatten",
+                         action=self._flatten,
+                         timeout_s=COMMAND_TIMEOUT_S,
+                         description="Ramp to the default flat.")
+        registry.string("flat",
+                        getter=lambda: self._last.flat,
+                        setter=self._apply_flat,
+                        validator=self._check_flat,
+                        timeout_s=COMMAND_TIMEOUT_S,
+                        description="Write a flat's name to ramp to it; reads the flat last "
+                                    "applied, empty after any other command.")
+
+    def _register_command_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.trigger("zero",
+                         action=self._zero,
+                         timeout_s=COMMAND_TIMEOUT_S,
+                         description="Ramp every actuator to zero (0 V).")
+        registry.trigger("restore",
+                         action=self._restore,
+                         timeout_s=COMMAND_TIMEOUT_S,
+                         description="Ramp to the last command, after connect the one saved "
+                                     "by the last session.")
+
+    def _register_report_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("mirrorstate",
+                        getter=lambda: str(self.dm.status_report().mirror_state),
+                        description="off (disconnected), zeroed (connected, nothing sent) or "
+                                    "holding (the last command is on the mirror).")
+        registry.string("lastcommand",
+                        getter=self._last_command,
+                        description="What the daemon last sent, with how many values were "
+                                    "clipped; empty since connect until the first command.")
+        registry.string("lastcommandtime",
+                        getter=self._last_command_time,
+                        description="When the last command was sent, ISO 8601 UTC; empty "
+                                    "until the first command.")
+        registry.string("commandrange",
+                        getter=lambda: _pair(self._mirror_vector()),
+                        description="Smallest and largest value on the mirror, as 'min,max'.")
+        registry.int("atlimit",
+                     getter=self._at_limit,
+                     description="Actuators at either soft limit.")
+        registry.float("neighborstep",
+                       getter=lambda: max_neighbor_step(self.dm.actuator_map,
+                                                        self._mirror_vector()),
+                       description="Largest difference between grid neighbors on the mirror.")
+        registry.string("volts",
+                        getter=lambda: _pair(self._mirror_vector(), self._vlim()),
+                        description="Smallest and largest actuator voltage, as 'min,max' "
+                                    "in V.")
+
+    def _register_interlock_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.float("humidity",
+                       getter=_no_humidity_sensor,
+                       units="%",
+                       description="Relative humidity at the mirror; no sensor yet.")
+        registry.string("humidityinterlock",
+                        getter=lambda: NO_SENSOR,
+                        description="Humidity interlock state; once a sensor is fitted, "
+                                    "humidity at the limit zeroes the mirror.")
+
+    def _status(self) -> str:
+        if not self._connected():
+            return f"{MirrorState.OFF}: not connected"
+        vector = self._mirror_vector()
+        step = max_neighbor_step(self.dm.actuator_map, vector)
+        state = self.dm.status_report().mirror_state
+        last = self._last.summary() or "none since connect"
+        return (f"{state}: {_pair(vector)}, largest neighbor step {step:.3f}, "
+                f"last command {last}")
+
+    def _vlim(self) -> float:
+        profile = self.dm.config.profile
+        if profile is None:
+            raise RuntimeError("the driver config has no BMC profile")
+        return profile.number("vlim")
+
+    def _at_limit(self) -> int:
+        return int(np.count_nonzero(np.isin(self._mirror_vector(), self.dm.config.soft_limits)))
+
+    def _last_command(self) -> str:
+        return self._last.summary()
+
+    def _last_command_time(self) -> str:
+        sent_at = self.dm.status_report().last_command_at
+        return "" if sent_at is None else sent_at.isoformat(timespec="milliseconds")
+
+    def _mirror_vector(self) -> FloatArray:
+        """Return what the mirror holds: zeros until the first command after connect."""
+        state = self.dm.status_report().mirror_state
+        if state is MirrorState.OFF:
+            raise RuntimeError("the daemon is not connected to the mirror")
+        if state is MirrorState.ZEROED:
+            return np.zeros(self.dm.actuator_map.num_actuators)
+        return self.dm.get_vector()
+
+    def _check_flat(self, name: str) -> str | None:
+        flats = self.dm.config.flats
+        return None if name in flats else f"no flat {name!r}; the config has {sorted(flats)}"
+
+    def _apply_flat(self, name: str) -> None:
+        flat = self.dm.actuator_map.to_vector(self.dm.config.flats[name])
+        self._send(flat, f"flat {name}", flat=name)
+
+    def _flatten(self) -> None:
+        name = self.dm.config.default_flat
+        if name is None:
+            raise RuntimeError("the driver config has no default flat")
+        self._apply_flat(name)
+
+    def _zero(self) -> None:
+        self._send(np.zeros(self.dm.actuator_map.num_actuators), "zero")
+
+    def _restore(self) -> None:
+        with self._lock:
+            self._send(self.dm.get_vector(), "restore")
+
+    def _send(self, target: FloatArray, description: str, *, note: str = "",
+              flat: str = "") -> None:
+        """Check a command, ramp the mirror to it and record it; a refusal sends nothing."""
+        with self._lock:
+            start = self._mirror_vector()
+            checked = check(self.dm.actuator_map, target, self.dm.config.soft_limits,
+                            self.limits)
+            steps = ramp(start, checked.vector, self.limits.ramp_step)
+            for index, step in enumerate(steps):
+                if index:
+                    time.sleep(self.limits.dwell_s)
+                self.dm.set_vector(step)
+            self._last = LastCommand(description, checked.clipped, flat)
+            self._record(description, note, checked, len(steps))
+
+    def _record(self, description: str, note: str, checked: Checked, steps: int) -> None:
+        """Log a sent command and append it to the history, in the order sent."""
+        if checked.clipped:
+            self.logger.warning("Clipped %d of %d values to %s in %s", checked.clipped,
+                                checked.vector.size, self.dm.config.soft_limits, description)
+        self.logger.info("Sent %s in %d steps: %s, largest neighbor step %.3f", description,
+                         steps, _pair(checked.vector), checked.neighbor_step)
+        try:
+            record(self.history_dir, description, note, checked)
+        except OSError as error:
+            # The mirror already has the command, so only its record is lost
+            self.logger.warning("Could not write the command history: %s", error)
+
+    def _set_connected(self, connect: bool) -> None:
+        if not connect:
+            if failures := self._close():
+                raise RuntimeError("disconnect incomplete: " + "; ".join(failures))
+            return
+        with self._lock:
+            if not self._connected():
+                self._connect()
+
+    def _connect(self) -> None:
+        with self._lock:
+            self.dm.connect()
+            self._last = LastCommand()
+
+    def _close(self) -> list[str]:
+        """Ramp to zero, then disconnect; returns the failed steps."""
+        failures = []
+        with self._lock:
+            if not self._connected():
+                return []
+            try:
+                self._zero()
+            except (DMError, ValueError) as error:
+                failures.append(f"could not ramp to zero: {error}")
+            try:
+                self.dm.disconnect()
+            except DMError as error:
+                failures.append(f"could not close the mirror: {error}")
+            self._last = LastCommand()
+        for failure in failures:
+            self.logger.error("Disconnect: %s", failure)
+        return failures
+
+    def _shutdown(self) -> None:
+        """Stop the daemon; on_stop ramps to zero and disconnects."""
+        self.logger.info("Shutting down on keyword request")
+        self.request_stop()
+
+
+def main() -> None:
+    """Run the daemon from a config file."""
+    parser = argparse.ArgumentParser(description="SIGHT BMC deformable mirror daemon")
+    parser.add_argument("-c", "--config", required=True,
+                        help="path to the daemon config (YAML or JSON)")
+    args = parser.parse_args()
+    BmcDaemon.from_config_file(args.config).serve()
+
+
+if __name__ == "__main__":
+    main()

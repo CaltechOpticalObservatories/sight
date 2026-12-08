@@ -1,0 +1,31 @@
+# SIGHT deformable mirror: BMC kilo-DM 30CW009#052 on PCIe card 1
+#
+# Usage:
+#   daemons/sgdm/bmc -c config/sgdm/sgdm_bmc.yaml
+#
+# Relative paths resolve against the sight checkout. The mirror's profile, map, flats and
+# soft limits live in the driver config; this file adds what the daemon itself enforces.
+
+peer_id: bmc
+group_id: sgdm
+
+hardware:
+  config: src/sight/driver/bmc_dm/configs/sight/sight.toml
+
+guard:
+  # Largest difference between grid neighbors after clipping; larger commands are refused.
+  # Interim until BMC gives a figure: just above every listed flat, so bmc_basic (0.241)
+  # stays refused
+  max_neighbor_step: 0.15
+
+ramp:
+  max_step: 0.05              # largest change of any actuator per step
+  dwell_s: 0.01               # pause between steps
+
+# last_command.npy, kept between sessions (the sight@ unit's StateDirectory)
+state_dir: /var/lib/sight/bmc
+# Daily commands_<date>.jsonl, one line per command with all 648 values
+history_dir: /var/log/sight/sgdm_bmc
+
+logging:
+  level: INFO

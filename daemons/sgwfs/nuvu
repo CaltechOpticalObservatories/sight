@@ -267,9 +267,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         so its keywords stay available and isconnected can retry.
         """
         settings = _camera_settings(self.get_config("hardware") or {})
-        # A child of the daemon's logger inherits libby's handler, so the driver logs into
-        # the daemon's log instead of opening a log file of its own
-        self._camera = NuvuSerialCamera(logfile=f"{self.logger.name}.driver",
+        self._camera = NuvuSerialCamera(logfile=self.driver_logfile(),
                                         lock_directory=LOCK_DIRECTORY, **settings)
         # SightDriverDaemon expects the driver in controller, set once config is loaded
         self.controller = self._camera  # pylint: disable=attribute-defined-outside-init

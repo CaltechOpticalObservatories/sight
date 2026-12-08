@@ -1,5 +1,6 @@
 """Tests for the Nuvu camera daemon, run against the driver's simulated serial shell."""
 # pylint: disable=redefined-outer-name
+import logging
 import pathlib
 import re
 import stat
@@ -41,6 +42,22 @@ def test_start_connects_and_reports_identity(started: Started) -> None:
 def test_connect_writes_nothing_thermal(fake_camera: FakeCamera) -> None:
     """Connecting leaves the target temperature alone: only targettemp cools the camera."""
     assert not [command for command in fake_camera.sent if command.startswith("tsp")]
+
+
+def test_driver_logs_only_into_the_daemon_log(make_daemon: Callable[[dict[str, Any]], Any],
+                                              nuvu_config: dict[str, Any],
+                                              tmp_path: pathlib.Path,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver gets no console or file handler of its own, so it writes no log file."""
+    working = tmp_path / "working"
+    working.mkdir()
+    monkeypatch.chdir(working)
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    handlers = daemon.camera.logger.handlers
+    assert handlers and all(isinstance(handler, logging.NullHandler) for handler in handlers)
+    assert daemon.camera.logger.parent is daemon.logger
+    assert not list(working.iterdir())
 
 
 def test_temperatures(started: Started) -> None:

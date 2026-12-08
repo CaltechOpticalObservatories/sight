@@ -1,0 +1,210 @@
+"""Tests for the BMC DM daemon against a fake SDK and the Sight driver config."""
+import json
+import math
+import pathlib
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from bmc_dm import LAST_COMMAND_FILE, DMConfig
+from fake_bmc import SIGHT_CONFIG, FakeBmcDm
+from keyword_client import Started, get, keywords, put
+
+INST = DMConfig.load(SIGHT_CONFIG)
+SHIPPED_CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sgdm" / "sgdm_bmc.yaml"
+STEP = 0.05
+
+
+def _sdk() -> FakeBmcDm:
+    """The one fake mirror the test opened."""
+    assert len(FakeBmcDm.instances) == 1
+    return FakeBmcDm.instances[0]
+
+
+def _flat(name: str) -> np.ndarray:
+    return INST.actuator_map.to_vector(INST.flats[name])
+
+
+def _assert_ramped(sent: list[list[float]], start: np.ndarray, target: np.ndarray) -> None:
+    """The commands step from start to target, no actuator moving more than STEP at once."""
+    count = max(1, math.ceil(float(np.max(np.abs(target - start))) / STEP))
+    assert len(sent) == count
+    assert np.abs(np.diff([start, *sent], axis=0)).max() <= STEP + 1e-12
+    np.testing.assert_allclose(sent[-1], target)
+
+
+def test_connect_sends_nothing(started: Started) -> None:
+    """Starting connects and reads only; the mirror reports zeroed."""
+    _daemon, keyword = started
+    assert get(keyword["isconnected"]) is True
+    assert not _sdk().sent
+    assert get(keyword["mirrorstate"]) == "zeroed"
+    assert get(keyword["commandrange"]) == "0.0000,0.0000"
+    assert get(keyword["lastcommand"]) == ""
+    assert get(keyword["status"]).startswith("zeroed: 0.0000,0.0000")
+
+
+def test_shipped_config_starts(make_daemon: Callable[[dict[str, Any]], Any],
+                               tmp_path: pathlib.Path) -> None:
+    """The config sight deploys finds the driver config in the checkout and the interim
+    guard and ramp values."""
+    config = yaml.safe_load(SHIPPED_CONFIG.read_text(encoding="utf-8"))
+    daemon = make_daemon({**config, "state_dir": str(tmp_path / "state"),
+                          "history_dir": str(tmp_path / "history")})
+    daemon.on_start()
+    keyword = keywords(daemon)
+    assert get(keyword["configname"]) == "Sight DM" and get(keyword["isconnected"]) is True
+    assert (get(keyword["maxneighborstep"]), get(keyword["rampstep"])) == (0.15, STEP)
+    assert daemon.limits.dwell_s == 0.01
+    daemon.on_stop()
+
+
+def test_identity_and_limits(started: Started) -> None:
+    """Identity and limits come from the driver config and the daemon's guard and ramp."""
+    _daemon, keyword = started
+    assert get(keyword["serialnumber"]) == "30CW009#052"
+    assert get(keyword["configname"]) == "Sight DM"
+    assert get(keyword["actuators"]) == 648
+    assert get(keyword["vlim"]) == 248.0
+    assert (get(keyword["minimum"]), get(keyword["maximum"])) == (0.0, 0.98)
+    assert (get(keyword["maxneighborstep"]), get(keyword["rampstep"])) == (0.15, STEP)
+    assert get(keyword["flats"]).split(";") == sorted(INST.flats)
+    assert get(keyword["defaultflat"]) == "inst"
+
+
+def test_flatten_ramps_to_the_default_flat(started: Started, tmp_path: pathlib.Path) -> None:
+    """flatten ramps from zero to inst; reports and history follow."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    inst = _flat("inst")
+    _assert_ramped(_sdk().sent, np.zeros(648), inst)
+    assert get(keyword["mirrorstate"]) == "holding"
+    assert get(keyword["flat"]) == "inst"
+    assert get(keyword["lastcommand"]) == "flat inst"
+    assert get(keyword["lastcommandtime"])
+    assert get(keyword["volts"]) == ",".join(f"{v * 248:.4f}" for v in (inst.min(), inst.max()))
+    (history,) = (tmp_path / "history").glob("commands_*.jsonl")
+    (entry,) = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines()]
+    assert entry["description"] == "flat inst" and entry["clipped"] == 0
+    np.testing.assert_allclose(entry["values"], inst)
+    np.testing.assert_allclose(np.load(tmp_path / "state" / LAST_COMMAND_FILE), inst)
+
+
+def test_flat_by_name_ramps_from_the_current_shape(started: Started) -> None:
+    """Changing flats ramps from the one held, and a zero ramps back down."""
+    _daemon, keyword = started
+    assert put(keyword["flat"], "inst")["ok"]
+    before = len(_sdk().sent)
+    assert put(keyword["flat"], "mean250")["ok"]
+    _assert_ramped(_sdk().sent[before:], _flat("inst"), _flat("mean250"))
+    before = len(_sdk().sent)
+    assert put(keyword["zero"], True)["ok"]
+    _assert_ramped(_sdk().sent[before:], _flat("mean250"), np.zeros(648))
+    assert get(keyword["flat"]) == ""
+
+
+@pytest.mark.parametrize(("name", "error"), [
+    ("bmc_basic", "exceeds maxneighborstep"),
+    ("nonesuch", "no flat 'nonesuch'"),
+])
+def test_refused_flat_sends_nothing(started: Started, name: str, error: str) -> None:
+    """BMC's factory flat bends too sharply for the guard, and unknown flats are refused."""
+    _daemon, keyword = started
+    reply = put(keyword["flat"], name)
+    assert not reply["ok"] and error in reply["error"]
+    assert not _sdk().sent
+    assert get(keyword["mirrorstate"]) == "zeroed"
+
+
+def test_restore_ramps_to_the_saved_command_clipped(
+        make_daemon: Callable[[dict[str, Any]], Any], bmc_config: dict[str, Any],
+        tmp_path: pathlib.Path) -> None:
+    """The last session's command is loaded from the state folder, not sent; restore ramps
+    to it, clipped to the soft limits."""
+    (tmp_path / "state").mkdir()
+    np.save(tmp_path / "state" / LAST_COMMAND_FILE, np.full(648, 1.0))
+    daemon = make_daemon(bmc_config)
+    daemon.on_start()
+    keyword = keywords(daemon)
+    assert not _sdk().sent and get(keyword["commandrange"]) == "0.0000,0.0000"
+    assert put(keyword["restore"], True)["ok"]
+    _assert_ramped(_sdk().sent, np.zeros(648), np.full(648, 0.98))
+    assert get(keyword["lastcommand"]) == "restore (648 clipped)"
+    assert get(keyword["atlimit"]) == 648
+    daemon.on_stop()
+
+
+def test_disconnect_ramps_to_zero_then_closes(started: Started) -> None:
+    """isconnected false ramps down, closes once, and nothing reaches the SDK afterwards."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    before = len(_sdk().sent)
+    assert put(keyword["isconnected"], False)["ok"]
+    _assert_ramped(_sdk().sent[before:], _flat("inst"), np.zeros(648))
+    assert _sdk().close_count == 1
+    assert get(keyword["mirrorstate"]) == "off"
+    assert get(keyword["status"]) == "off: not connected"
+    for name in ("flatten", "zero", "restore", "safe"):
+        assert not put(keyword[name], True)["ok"], name
+    assert _sdk().calls_after_close == 0
+    assert put(keyword["isconnected"], True)["ok"]
+    assert len(FakeBmcDm.instances) == 2 and get(keyword["mirrorstate"]) == "zeroed"
+
+
+def test_stop_ramps_to_zero_and_closes(make_daemon: Callable[[dict[str, Any]], Any],
+                                       bmc_config: dict[str, Any]) -> None:
+    """A service stop leaves the mirror at zero and closed."""
+    daemon = make_daemon(bmc_config)
+    daemon.on_start()
+    keyword = keywords(daemon)
+    assert put(keyword["flatten"], True)["ok"]
+    daemon.on_stop()
+    assert _sdk().sent[-1] == [0.0] * 648 and _sdk().close_count == 1
+    daemon.on_stop()
+    assert _sdk().close_count == 1
+
+
+def test_missing_card_starts_disconnected(started_without_card: Started,
+                                          cards: pathlib.Path) -> None:
+    """Without the card the daemon starts disconnected and connects once it appears."""
+    _daemon, keyword = started_without_card
+    assert get(keyword["isconnected"]) is False
+    assert not keyword["commandrange"].handle({})["ok"]
+    (cards / "bmc_mdrv0").touch()
+    assert put(keyword["isconnected"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "zeroed"
+    assert not any(sdk.sent for sdk in FakeBmcDm.instances)
+
+
+def test_unusable_state_folder_stops_the_start(make_daemon: Callable[[dict[str, Any]], Any],
+                                               bmc_config: dict[str, Any],
+                                               tmp_path: pathlib.Path) -> None:
+    """The last command must be kept, so a state folder that cannot be made stops the start."""
+    (tmp_path / "file").touch()
+    daemon = make_daemon({**bmc_config, "state_dir": str(tmp_path / "file" / "bmc")})
+    with pytest.raises(RuntimeError, match="StateDirectory"):
+        daemon.on_start()
+
+
+def test_driver_logs_only_into_the_daemon_log(make_daemon: Callable[[dict[str, Any]], Any],
+                                              bmc_config: dict[str, Any],
+                                              tmp_path: pathlib.Path,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver writes no log file of its own in the working folder."""
+    working = tmp_path / "working"
+    working.mkdir()
+    monkeypatch.chdir(working)
+    daemon = make_daemon(bmc_config)
+    daemon.on_start()
+    daemon.on_stop()
+    assert not list(working.iterdir())
+
+
+def test_humidity_interlock_placeholder(started: Started) -> None:
+    """With no sensor, humidity cannot be read and the interlock says it is not enforced."""
+    _daemon, keyword = started
+    reply = keyword["humidity"].handle({})
+    assert not reply["ok"] and "no humidity sensor" in reply["error"]
+    assert get(keyword["humidityinterlock"]) == "not enforced: no sensor"
