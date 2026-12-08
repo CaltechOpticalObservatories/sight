@@ -354,6 +354,17 @@ its libraries without ``LD_LIBRARY_PATH``, as it must under the unit, and instal
 rename, so a running grabber is not disturbed. The unit's ``ProtectHome`` is why nothing
 here lives in ``/home``.
 
+.. important::
+
+   The source as shared gets no frames from this camera: after its first prestarted images,
+   its acquisition loop waits for images it never started, so every wait times out (serial
+   bench, 2026-12-08). The copy on the RTC carries a small local change that keeps one ring
+   buffer free and restarts as many images as each wait consumed; the original is kept beside
+   it as ``edttake.c.orig_<sha256 prefix>``. A new copy of the source replaces the change, so
+   re-apply it before running ``install_edttake.sh``, and check that
+   ``hwacq-edttake.source`` names the patched source. The change stays on the RTC, like the
+   rest of the source.
+
 ----
 
 6. NuPixel (optional)
