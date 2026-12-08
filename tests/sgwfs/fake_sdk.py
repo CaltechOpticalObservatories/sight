@@ -1,6 +1,6 @@
 # The fake methods mirror the C signatures and take ctypes refs, so they stay untyped
 # mypy: disable-error-code="no-untyped-def, no-untyped-call"
-"""Fake libnuvu for the Nuvu daemon and status.py tests.
+"""Fake libnuvu for the status.py tests.
 
 Covers every SDK call they make, records them in order, and models the state that matters
 for safety: cold or warm detector, EM gain, shutter, acquisition, serial-only mode for the

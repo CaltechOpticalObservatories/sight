@@ -7,20 +7,21 @@ How the Nuvu HNü 128 EMCCD, its daemon and its safety rules are tested on ``sig
 permanently in ways the warranty does not cover.
 
 The camera is run and tested through its libby daemon, ``sgwfs/nuvu`` (instance
-``sgwfs_nuvu``), and controlled with the ``libby`` command line. The daemon holds the SDK in
-serial-only mode: it controls the camera, and the C frame grabber ``hwacq-edttake``, which
-the daemon starts and stops, takes the frames from the EDT board into the shared-memory
-stream ``nuvu_frame``. No Python writes to the stream, and nothing checks frames for too
+``sgwfs_nuvu``), and controlled with the ``libby`` command line. The daemon controls the
+camera over its Camera Link serial line with the driver's ``nuvu_serial`` package, without
+the Nuvu SDK, after loading the EDT config into the board (``initcam``) on every connect. The
+C frame grabber ``hwacq-edttake``, which the daemon starts and stops, takes the frames from
+the EDT board into the shared-memory stream ``nuvu_frame``. No Python writes to the stream, and nothing checks frames for too
 much light. The bring-up script ``status.py`` and the tools in this folder only check the
 installation. Building the host side is in
 :doc:`nuvu_build` (``README.rst`` in this folder).
 
 .. warning::
 
-   **Do not start streaming** (``isstreaming true``) until the daemon's streaming design
-   changes. Round 1 (2026-12-04) showed that the SDK, opened through its EDT plugin, holds
-   the channel's DMA buffers, so edttake cannot take frames, and starting the acquisition
-   crashes the daemon in libnuvu. See `Phase 2b`_.
+   **Streaming has not run on hardware yet.** Start it only in `Phase 2b`_, step by step.
+   Round 1 (2026-12-04) showed that the SDK, opened through its EDT plugin, holds the
+   channel's DMA buffers, so edttake could not take frames; the daemon has used no SDK
+   since.
 
 At a glance
 ===========
@@ -35,19 +36,19 @@ At a glance
    * - Camera power
      - WTI NPS-16 PDU at 192.168.1.11, **outlet 5**
    * - Frame grabber
-     - EDT VisionLink F1 (PCIe 81:00.0), ``/dev/pdv0_0`` to ``pdv0_2``; camera on **channel 0**, channel 1 a floating input
+     - EDT VisionLink F1 (PCIe 81:00.0), ``/dev/pdv0_0`` to ``pdv0_2``; camera on **channel 0**, channel 1 a floating input; EDT config ``nuvu_build/edt/nuvu_hnu128.cfg`` (128x134 16-bit, serial terminator LF CR)
    * - Host
      - Ubuntu 26.04, kernel ``7.0.0-38-realtime`` (PREEMPT_RT), held; EDT PDV 6.2.1, module patched (srcversion ``38A1C0CA3BF007F52131B1A``); Nuvu SDK 4.12.0 in ``/opt/NuvuCameras``
    * - Daemon
      - ``daemons/sgwfs/nuvu``, config ``config/sgwfs/sgwfs_nuvu.yaml`` (deployed to ``/etc/sight/sgwfs_nuvu.yaml``), runs as ``hespy`` in ``/opt/sight/venv``
    * - Driver
-     - ``nuvu``, the submodule ``src/sight/driver/nuvu`` of the deployed checkout ``/opt/sight/app``
+     - ``nuvu_serial`` (Camera Link serial, no SDK) for the daemon, ``nuvu`` (SDK) for ``status.py``: the submodule ``src/sight/driver/nuvu`` of the deployed checkout ``/opt/sight/app``
    * - Frames
      - ``nuvu_frame`` in ``/milk/shm``, written only by ``/opt/edttake/bin/hwacq-edttake`` (the SCExAO team's grabber, see ``README.rst``): 2-D uint16 at the grabber buffer size, edttake's keywords (``MFRATE`` measured rate)
    * - Control
      - ``libby show|modify|waitfor sgwfs.nuvu.<keyword>``; ``sight start|stop|status|logs sgwfs_nuvu``
    * - Readout mode
-     - 1 (EM, 10 MHz), selected on every connect
+     - 1 (EM, 10 MHz), loaded on every connect, then the SDK's two sequencer writes (128x134 at 1.907712 ms, 524.2 Hz)
    * - Safe shutdown temperature
      - -60 °C (calibrated EM gain works from -80 to -30 °C)
 
@@ -79,7 +80,8 @@ Everyday use:
 
 A write that the daemon refuses prints the reason. Triggers (``safe``, ``warmup``,
 ``streamcleanup``, ``shutdown``) run on any written value, e.g.
-``libby modify sgwfs.nuvu.safe 1``. Connecting takes about 17 s, so give it time:
+``libby modify sgwfs.nuvu.safe 1``. Connecting takes about 6 s, 16 s the first time after
+power-up, so give it time:
 ``libby modify --timeout 60 sgwfs.nuvu.isconnected true``.
 
 .. list-table:: Keywords by group (``libby describe`` has each one's full description)
@@ -93,16 +95,16 @@ A write that the daemon refuses prints the reason. Triggers (``safe``, ``warmup`
    * - Temperatures and warm-up
      - ``ccdtemp``, ``controllertemp``, ``powersupplytemp``, ``fpgatemp``, ``heatsinktemp``, ``targettemp``, ``mintargettemp``, ``safeshutdowntemp``, ``warmup``, ``warmupstatus``
    * - Readout
-     - ``readoutmode``, ``readoutmodes``, ``readouttime``, ``exposuretime``, ``waitingtime``, ``triggermode``, ``shutter``, ``binning``
+     - ``readoutmode``, ``readoutmodes``, ``readouttime``, ``exposuretime``, ``waitingtime``, ``triggermode``, ``shutter``
    * - Gain
      - ``emgain``, ``emgainlimit``, ``emgaincoldguard``, ``emgainmaxccdtemp``, ``analoggain``, ``analogoffset``
    * - Frames
-     - ``isstreaming``, ``streamingerror``, ``isacquiring``, ``framerate``, ``nominalframerate``, ``streamstatus``, ``streamcleanup``
+     - ``isstreaming``, ``streamingerror``, ``isacquiring``, ``nominalframerate``, ``streamstatus``, ``streamcleanup``
 
-Exposure, waiting time, EM gain and shutter change while streaming. Readout mode, binning,
-trigger mode, analog gain and offset stop the acquisition and the grabber, apply the change
-and restart both; the grabber keeps the stream (``-R``) only when its size still fits, so
-readers re-attach after a size change. A setting the camera refuses leaves streaming
+Exposure, waiting time, EM gain and shutter change while streaming. Readout mode, trigger
+mode, analog gain and offset stop the acquisition and the grabber, apply the change and
+restart both; the grabber keeps the stream (``-R``) when its size still fits. Binning is not
+available: over serial it needs sequencer registers only Nuvu documents. A setting the camera refuses leaves streaming
 stopped, with the reason in the reply.
 
 Safety rules
@@ -116,21 +118,23 @@ Safety rules
     reader in every light phase.
 2.  **Deliberate cooling only from Phase 5 on,** once the camera's cooling (fan and vents, or
     liquid) is confirmed, because the electronics keep heating (rule 4). A cold detector
-    can only be warmed in a controlled way through the SDK: the ``warmup`` keyword. If that
+    can only be warmed in a controlled way through the ``warmup`` keyword. If that
     fails, the only exit is an emergency power-off.
 3.  **Never let the detector warm up on its own from below -60 °C.** Power off only once
     ``warmupstatus`` says ``ready to power off``. ``safe``, ``isconnected false``,
     ``sight stop`` and a daemon restart do not warm it. An emergency power-off is allowed,
     followed by at least 5 minutes off.
 4.  **The camera starts cooling as soon as it is powered**, toward its stored target
-    (-44.99 °C), and **every connect sets the target to -60 °C**: the daemon connects on
-    start, and the unit restarts it after a crash. Until Phase 5, keep each power-on under
+    (-44.99 °C). A connect writes no temperature (the SDK set -60 °C on every connect; the
+    serial driver does not): only ``targettemp`` changes the target. Until Phase 5, keep each power-on under
     about 4 minutes with at least 5 minutes off, and read the CCD before every power-off.
     Measured: CCD about 12 °C/min in the first minute, about 4 °C/min after 4 minutes;
     FPGA +18 °C in 4 minutes and still rising. ``warmup`` while warm sets the target to
     -55 °C, so the camera keeps cooling if left powered.
-5.  **One process owns the camera.** Stop the daemon (``sight stop sgwfs_nuvu``) before
-    ``status.py``, NuPixel or CACAO open it; the SDK refuses a second process.
+5.  **One process owns the camera.** The daemon holds the channel lock
+    ``/run/lock/nuvu_pdv0_0.lock`` while connected; ``status.py`` and the bench tools take it
+    too and refuse while it is held. NuPixel and CACAO do not: stop the daemon
+    (``sight stop sgwfs_nuvu``) before they open the camera.
 6.  **Never run the vendor example "Gains Offsets Temp"** (it sets EM gain to about 2500)
     or "Simple Acquisition" (it opens the shutter). "Cameras Enumeration" is the only
     vendor example used.
@@ -140,8 +144,9 @@ Safety rules
     ``hesperus``. Never pull the Camera Link cable to stop something.
 9.  **Environment:** 50 mm clear around the vents; ambient at most 30 °C (0 to 20 °C for
     full spec). Watch for condensation.
-10. Calibrated EM gain works only from -80 to -30 °C; never use raw EM gain. A readout
-    mode change resets EM gain, analog gain and offset, ROI, binning and crop mode.
+10. Calibrated EM gain works only from -80 to -30 °C. The raw EM gain register is only
+    ever set to 0, the minimum, which the camera takes warm or cold. A readout mode change
+    resets EM gain, analog gain and offset.
 
 What enforces them
 ------------------
@@ -154,26 +159,29 @@ What enforces them
      - Where
      - Behaviour
    * - EM gain limit
-     - driver (config ``hardware.em_gain.limit``, 1000)
-     - Calibrated gain above it refused; raw gain refused unless the config allows it
+     - driver (config ``hardware.em_gain_limit``, 1000)
+     - Calibrated gain above it refused; the raw register is only set to 0
    * - Cold guard
      - driver; ``emgaincoldguard``
      - EM gain above minimum refused while the CCD is warmer than ``emgainmaxccdtemp`` (-30 °C) or unreadable. Switching it off is logged; every connect restores the config
    * - One stream writer
      - daemon; ``isstreaming``, ``streamingerror``
-     - Every connect puts the SDK in serial-only mode, and streaming is refused if it is not. A grabber that exits by itself stops the acquisition and has its stream removed, with the exit code in ``streamingerror``
+     - No SDK in the daemon, so edttake alone uses the channel's DMA. A grabber that exits by itself stops the acquisition and has its stream removed, with the exit code in ``streamingerror``
    * - Target floor
      - daemon; ``mintargettemp``
      - ``targettemp`` below ``limits.min_target_temp`` (-60 °C air, -65 °C liquid) refused
    * - Warm-up
      - daemon; ``warmup``, ``warmupstatus``
-     - Stops streaming, has the SDK warm the detector, and says ready only when the CCD is at or above the safe shutdown temperature; cooling, EM gain and streaming are refused meanwhile. Gives up after 30 minutes
+     - Stops streaming, makes the camera safe, sets a -55 °C target, and says ready only when the CCD is at or above the safe shutdown temperature; cooling, EM gain and streaming are refused meanwhile. Gives up after 30 minutes
    * - Safe state
      - daemon; ``safe``, ``isconnected false``, stop
      - Acquisition and grabber stopped, EM gain at minimum, shutter closed; every step runs and failures are reported
    * - Serial check
-     - driver (config ``hardware.camera.serial_number``)
+     - driver (config ``hardware.expected_serial``)
      - Any other camera is closed again before any other command
+   * - Channel lock
+     - driver and daemon; ``/run/lock/nuvu_pdv0_0.lock``
+     - Held while connected, and around ``initcam`` before each connect; a second program on the serial line is refused
    * - Power-off decision
      - operator or a higher sequencer
      - Not enforced by the daemon or the PDU daemon: check ``warmupstatus`` first
@@ -239,7 +247,7 @@ Test phases
    * - 2b. Grabber
      - See `Phase 2b`_
      - Gain 1; cap on; under 4 min
-     - **Blocked** 2026-12-04: the SDK's EDT plugin and edttake cannot share the channel
+     - Round 1 blocked 2026-12-04 (the SDK's EDT plugin and edttake cannot share the channel); next with the serial driver
    * - 3. Dark frames, warm
      - See `Phase 3`_
      - Gain 1; cap on
@@ -261,7 +269,7 @@ Test phases
      - Gain ≤ 100; cap on
      - Not started
    * - 8. First light
-     - Faint source through ND to about 25% full well; orientation, linearity, 2x2 binning
+     - Faint source through ND to about 25% full well; orientation, linearity
      - Gain 1; peak under 8800 ADU above bias
      - Not started
    * - 9. Light with EM gain
@@ -328,18 +336,21 @@ Phase 2
    libby modify sgwfs.nuvu.isconnected false      # then true again; three cycles
    time sight stop sgwfs_nuvu                     # under 10 s, the unit's stop limit
    sight start sgwfs_nuvu                         # reconnects
-   ./run.sh status.py                             # refused while the daemon has the camera
-
-With the daemon stopped, ``./run.sh status.py`` also reports the grabber buffer the SDK
-expects (``grabber_buffer_bytes_lines``), where the image sits in it
-(``grabber_data_region``), and the link the readout mode needs (``readout_pixel_depth_bits``,
-``readout_taps``, ``camera_link_mode``); Phase 2b compares them with what edttake writes.
+   ./run.sh status.py                             # refused: the daemon holds the channel lock
 
 Phase 2b
 --------
 
-The first frames, and the questions the code cannot settle. Build and install
-``hwacq-edttake`` first with ``nuvu_build/install_edttake.sh`` (``README.rst``, section 5).
+The first frames, in three steps, each powered step with the bench operator's go. Build and
+install ``hwacq-edttake`` first with ``nuvu_build/install_edttake.sh`` (``README.rst``,
+section 5).
+
+a. **Serial, daemon stopped:** the driver's bench round (S1): ``initcam`` with the EDT config,
+   read-only queries with checksums, ``connect()`` timing and readout time (1.907712 ms),
+   target unchanged, a second process refused by the lock, ``prepare_shutdown()``.
+b. **edttake plus serial, daemon stopped** (S2, S3): shutter closed, ``re -1``, frames of
+   128x134 rising at about 524 Hz, ``ss`` while streaming, ``abort``; darks as Phase 3.
+c. **Through the daemon:**
 
 .. code-block:: bash
 
@@ -347,37 +358,21 @@ The first frames, and the questions the code cannot settle. Build and install
    libby show sgwfs.nuvu.streamstatus             # missing, or idle or incompatible from an old run
    libby modify sgwfs.nuvu.shutter close
    libby modify sgwfs.nuvu.isstreaming true
-   libby show sgwfs.nuvu.streamstatus             # ok: <width>x<height> uint16, frames rising
+   libby show sgwfs.nuvu.streamstatus             # ok: 128x134 uint16, frames rising
    libby show sgwfs.nuvu.isacquiring              # true
-   libby show sgwfs.nuvu.framerate                # compare with nominalframerate and MFRATE
-   libby modify sgwfs.nuvu.isstreaming false
+   libby show sgwfs.nuvu.nominalframerate         # compare with MFRATE in the stream
+   libby modify sgwfs.nuvu.safe 1                 # completes warm (round 1 reported incomplete)
+   libby show sgwfs.nuvu.emgain                   # 1
    sight logs sgwfs_nuvu                          # edttake's own output: timeouts, misses
 
 Settle, and record in the session log:
 
-- In serial-only mode, does starting the acquisition through the SDK make the camera read
-  out to edttake, with no SDK error? If not, streaming cannot work this way.
-- Does edttake open the channel while the SDK holds it, without either losing the serial
-  line? Do ``ccdtemp`` and the other keywords still answer while streaming?
-- Is the stream's size the SDK's grabber buffer size (``status.py``)? If not, the daemon
-  never reuses the stream, which is safe but makes readers re-attach on every restart.
-- Where is the 128x128 image inside the stream (``grabber_data_region``), and does it need
-  edttake's EDT config (its KalAO Nuvu config is 520x70) or only what the SDK sets? Does
-  ``readout_pixel_depth_bits`` read 9 to 16 (streaming is refused otherwise: edttake writes
-  two bytes per pixel), and do ``readout_taps`` and ``camera_link_mode`` match that config?
-- In serial-only mode, does a driver image read fail at once, or wait out the read timeout?
-  With the daemon stopped, in ``/opt/sight/venv/bin/python3``: ``connect(0, 0)``,
-  ``set_shutter_mode("close")``, ``set_serial_only()``, ``start()``, then time
-  ``read_image()``, then ``abort()`` and ``disconnect()``. If it waits, the driver should refuse reads in serial-only mode.
-- Does ``systemctl show -p KillMode sight@sgwfs_nuvu`` say ``mixed`` (instrumentctl's unit
-  sets it)? Under control-group ``sight stop`` also sends SIGTERM to edttake, so every stop
-  removes the stream and logs a false grabber failure. Then, while streaming: does ``sight stop sgwfs_nuvu`` leave
-  ``nuvu_frame`` in ``/milk/shm``, with no "exited by itself" in the log? After ``sudo kill
-  -9`` of the daemon's main pid, is edttake gone before systemd restarts the daemon? If not,
-  the next connect opens the camera and selects readout mode 1, before serial-only mode is
-  set, on a channel edttake still uses.
-- Does ``framerate`` report in serial-only mode, or only edttake's ``MFRATE``?
+- Do ``ccdtemp`` and the other keywords answer while streaming?
 - Are ``exposuretime``, ``emgain`` and ``shutter`` accepted while acquiring?
+- While streaming: does ``sight stop sgwfs_nuvu`` leave ``nuvu_frame`` in ``/milk/shm``,
+  with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``sudo kill -9``
+  of the daemon's main pid, is edttake gone before systemd restarts the daemon? The next
+  connect runs ``initcam``, which would reset the channel under a leftover edttake.
 
 Round 1 results (2026-12-04)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -398,15 +393,12 @@ written; the camera never acquired.
   of its own.
 - **KillMode** is ``mixed``. The other questions are still open.
 
-Two ways forward, to choose before the next round:
-
-- The SDK's intended route: CommType ``NC_SERIAL_IO`` through Nuvu's ``nc_grab_serial``
-  plugin, which configures the camera while another program takes the frames (SDK guide
-  7.1.2.4). The plugin is not in the 4.12.0 bundle; it has to come from Nuvu.
-- No SDK while streaming: send the camera's ASCII commands over Camera Link serial with
-  libpdv while edttake owns the DMA, as SCExAO's public camstack does for KalAO's HNü 128
-  (``camstack/cams/nuvu.py``). The camera speaks the same CCCPv3 command shell; the SDK's
-  checks (EM gain, temperatures) would then have to live in the driver.
+Chosen on 2026-12-07: no SDK in the daemon. The driver sends the camera's CCCPv3 commands
+over Camera Link serial with libpdv while edttake owns the DMA, as SCExAO's public camstack
+does for KalAO's HNü 128, with the SDK's checks (EM gain limit, cold guard) in the driver.
+Every command it sends was seen in the round 1 SDK logs, except the continuous start
+(``re -1``, camstack's) and the calibrated EM gain query. The alternative, Nuvu's
+``nc_grab_serial`` plugin (SDK guide 7.1.2.4), is not in the 4.12.0 bundle.
 
 Phase 3
 -------
@@ -417,14 +409,12 @@ Phase 3
    libby modify sgwfs.nuvu.exposuretime 1          # then 10, 100, 1000 ms, while streaming
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus              # frame count rising
-   libby show sgwfs.nuvu.framerate                 # compare with nominalframerate
    libby modify sgwfs.nuvu.emgain 2                # refused: CCD too warm
-   libby modify sgwfs.nuvu.binning 2,2             # grabber restarts; fresh stream, readers re-attach
    libby modify sgwfs.nuvu.isstreaming false
 
-The SDK's dropped-image count is always 0, so compare ``MFRATE`` in the stream with
-``nominalframerate``. A MILK reader (``milk-streamCTRL`` or ``ImageStreamIO``) on
-``nuvu_frame`` should see the frame counter advance and dark frames near bias.
+Compare ``MFRATE`` in the stream with ``nominalframerate``. A MILK reader
+(``milk-streamCTRL`` or ``ImageStreamIO``) on ``nuvu_frame`` should see the frame counter
+advance and dark frames near bias.
 
 Phase 4
 -------
@@ -447,7 +437,7 @@ Phase 5
 
 .. code-block:: bash
 
-   libby modify sgwfs.nuvu.targettemp -20          # right after connect (open set -60)
+   libby modify sgwfs.nuvu.targettemp -20
    libby waitfor --timeout 900 '$sgwfs.nuvu.ccdtemp <= -19'
    # hold 15 min, reading the five temperatures every 30 s
    libby modify sgwfs.nuvu.warmup 1
@@ -551,7 +541,7 @@ Kept on the workstation, under ``~/sight-dev/``:
    * - ``daily_log/<date>.md``
      - Running log of each day: what was done, results, decisions, open items
    * - ``daily_log/rtc/nuvu/``
-     - Session output per phase: commands and replies, ``sight logs sgwfs_nuvu`` excerpts, ``status.py`` reports, SDK logs (the daemon's in ``/var/log/sight/nuvu_sdk/nc_driver/``)
+     - Session output per phase: commands and replies, ``sight logs sgwfs_nuvu`` excerpts, ``status.py`` reports, round 1 SDK logs (from ``/var/log/sight/nuvu_sdk/nc_driver/``)
    * - ``nuvu/nuvu_summary.md``
      - Camera, host and driver summary, results so far, open items
    * - ``nuvu/edt/``
@@ -564,13 +554,13 @@ Known issues and watch items
   garbage on 2026-11-03 and nothing on 2026-12-04; channels 0 and 2 are silent. SDK 4.12.0 handles it (connect fails in 6.6 s,
   enumeration returns in about 10 s). libpdv may print "Got ACK; command succeeded." when a
   noise byte happens to be an ACK; that is not a camera.
-- **libnuvu must load before numpy.** libnuvu carries a static libstdc++; loaded after the
+- **libnuvu must load before numpy** (``status.py`` and the SDK driver). libnuvu carries a static libstdc++; loaded after the
   system one, it formats and parses no numbers and every camera reply fails its checksum
   (``NC_ERROR_COM_CSUM_SENT``). The driver loads it first and refuses to load it late. A
   garbled SDK log header (``NUVU CAMERAS SDK  LOG``) means this bug is back. The camera's
   ``ERROR`` reply to ``vb 1`` on every open is normal.
-- **SDK segfault before a readout mode is selected:** every connect selects readout mode 1
-  right after opening, as Nuvu's examples do.
+- **SDK segfault before a readout mode is selected:** the SDK driver's connect selects
+  readout mode 1 right after opening, as Nuvu's examples do.
 - **Channel 2 is not a camera channel for the SDK:** ``ncCamOpen`` on it returns
   ``NC_ERROR_CAMERA_FOUND`` in milliseconds.
 - **``edt_pci_pdv: DevInt at channel 2`` kernel messages** (hundreds per second) whenever a
@@ -579,33 +569,26 @@ Known issues and watch items
   temperatures. Track it against temperature in Phases 5 and 6.
 - **The first frame after streaming starts** carries charge from the idle period (top rows
   about 12 ADU high).
-- **A second process is refused** with ``NC_ERROR_CAMERA_FOUND``, not a "busy" error.
+- **A second process is refused** by the SDK with ``NC_ERROR_CAMERA_FOUND``, not a "busy"
+  error; by the serial driver with the lock file's name.
+- **The readout mode is the one the daemon last loaded:** the camera cannot be asked.
 - **EDT stress test:** one hang in 150 runs on a channel 1+2 pair, no kernel errors. Rerun
   ``tools/stress_events.sh`` before relying on the board under load.
 - **PDU address on ``enp100s0``** is not persistent (see `Camera power`_).
-- **Warm-up success is not proof of warmth.** On Nuvu's virtual camera, the SDK's warm-up
-  returned success with the CCD still cold. ``warmupstatus`` therefore compares the CCD with
-  the safe shutdown temperature, and an unknown temperature never counts as safe.
-- **Dropped images are not counted** by SDK 4.12.0; compare edttake's ``MFRATE`` with
+- **Warm-up success is not proof of warmth.** ``warmupstatus`` compares the CCD with the
+  safe shutdown temperature, and an unknown temperature never counts as safe.
+- **Dropped images are not counted** by the camera; compare edttake's ``MFRATE`` with
   ``nominalframerate``.
 - **No frame guard.** Neither edttake nor the daemon checks frames for too much light;
   light phases depend on the operator and a stream reader.
 - **edttake outlives a daemon run by hand.** Under the unit, stopping or killing the daemon
   takes edttake down with it; run by hand in ``tmux``, kill a leftover edttake before
   starting the daemon again.
-- **SDK logs** go to ``hardware.sdk.log_dir`` in the daemon's config, relative to its working
-  directory: ``/var/log/sight/nuvu_sdk/nc_driver/`` under the unit, ``nuvu_sdk/`` in the
-  current folder when run by hand; ``status.py`` and NuPixel still use ``~/.nuvu/Logs``.
-  Without it the unit's ``ProtectHome`` makes every camera open fail with
-  ``NC_ERROR_FAILED_TO_MAKE_DIR`` (5001), found in Phase 1b on 2026-12-04.
-- **Streaming crashes the daemon** (2026-12-04): see the warning at the top and
-  `Phase 2b`_. A crash leaves ``nuvu_frame`` behind with 0 frames; clear it with
-  ``streamcleanup``.
-- **The safe state reports "incomplete" on every warm camera.** It writes the calibrated EM
-  gain minimum, which the camera refuses above -30 °C (``NC_ERROR_COM_CMD_RET``). Nothing is
-  amplified, but the reply would hide a real failure. To fix in the daemon.
-- **``emgain`` reads the SDK's cached value** (0), not the camera (1, as ``status.py``
-  reads it). To fix in the daemon.
+- **SDK logs** of ``status.py`` and NuPixel go to ``~/.nuvu/Logs``; the daemon has none.
+- **Round 1 findings fixed by the serial driver, to confirm in Phase 2b:** the safe state
+  reported "incomplete" on a warm camera (the calibrated EM gain minimum is refused above
+  -30 °C; the driver now zeroes the raw register), and ``emgain`` read the SDK's cached 0
+  (the driver reads the camera).
 - **Reboot pending since 2026-11-24** (``/var/run/reboot-required``: generic 7.0.0-43/44
   kernels, libc6), and ``GRUB_DEFAULT=0`` may boot a generic kernel instead of
   ``7.0.0-38-realtime``. The patched EDT module was reloaded from a rebuilt initramfs on

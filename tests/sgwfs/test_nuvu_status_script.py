@@ -20,6 +20,7 @@ def status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "LOGS", tmp_path)
+    monkeypatch.setattr(module, "LOCK_DIRECTORY", tmp_path)
     return module
 
 
@@ -38,6 +39,16 @@ def test_status_is_read_only(status: ModuleType, tmp_path: Path) -> None:
     assert report["readout_pixel_depth_bits"] == 16
     assert report["readout_taps"] == 1
     assert report["camera_link_mode"] == "base"
+
+
+def test_status_refused_while_the_channel_is_held(status: ModuleType, tmp_path: Path,
+                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    """With the daemon connected (holding the lock) the SDK is never loaded."""
+    fake = FakeSdk()
+    with status.ChannelLock(0, 0, tmp_path):
+        assert status.main([], make_factory(fake)) == 1
+    assert not fake.names()
+    assert "disconnect or stop the daemon first" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("cameras, open_fails", [(0, False), (1, True)])
