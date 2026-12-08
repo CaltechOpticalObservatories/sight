@@ -3,25 +3,20 @@
 # Usage:
 #   daemons/sgwfs/nuvu -c config/sgwfs/sgwfs_nuvu.yaml
 #
-# The hardware section has the nuvu driver's config keys (see the driver's
-# configs/example.toml); unknown keys stop the daemon at start.
+# The hardware section has keyword arguments of the driver's NuvuSerialCamera (nuvu_serial);
+# unknown keys stop the daemon at start.
 
 peer_id: nuvu
 group_id: sgwfs
 
 hardware:
-  camera:
-    serial_number: SN06283454   # connect refuses any other camera
-    unit: 0                     # EDT board
-    channel: 0                  # Camera Link on channel 0; channel 1 is a floating input
-    nbr_buffers: 4
-  em_gain:
-    limit: 1000                 # Nuvu: stay below 1000 unless photon counting
-    allow_raw: false
-    requires_cold: true         # refuse EM gain above its minimum on a warm CCD
-    max_ccd_temp: -30.0         # C; warmest CCD temperature that counts as cold
-  sdk:
-    log_dir: nuvu_sdk           # the SDK's own logs, beside the daemons' in /var/log/sight
+  expected_serial: SN06283454   # connect refuses any other camera
+  board: 0                      # EDT board
+  channel: 0                    # Camera Link on channel 0; channel 1 is a floating input
+  readout_mode: 1               # loaded at every connect
+  em_gain_limit: 1000           # Nuvu: stay below 1000 unless photon counting
+  em_gain_requires_cold: true   # refuse EM gain above its minimum on a warm CCD
+  em_gain_max_ccd_temp: -30.0   # C; warmest CCD temperature that counts as cold
 
 limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
@@ -30,6 +25,8 @@ grabber:
   executable: /opt/edttake/bin/hwacq-edttake  # nuvu_build/install_edttake.sh builds it
   library: /usr/local/milk/lib/libImageStreamIO.so  # reads and removes the stream; never writes it
   stream: nuvu_frame          # written by edttake only; see streamstatus
+  # Loaded by initcam at every connect: frame size and the serial line's command terminator
+  edt_config: /opt/sight/app/nuvu_build/edt/nuvu_hnu128.cfg
 
 logging:
   level: INFO

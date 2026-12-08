@@ -1,9 +1,9 @@
 """The Nuvu daemon's frame grabber: the C program (edttake) that writes the frame stream.
 
 edttake takes the camera's images from the EDT board and is the only writer of the
-ImageStreamIO stream; the SDK, in serial-only mode, keeps control of the camera. The daemon
-starts the grabber, stops it with SIGINT, reports the stream from its file, and removes the
-stream when asked or when the grabber dies.
+ImageStreamIO stream; the daemon controls the camera over the channel's serial line. The daemon
+sets up the board (initcam), starts the grabber, stops it with SIGINT, reports the stream from
+its file, and removes the stream when asked or when the grabber dies.
 """
 from __future__ import annotations
 
@@ -43,10 +43,12 @@ STOP_TIMEOUT_S: Final = 10.0
 KILL_TIMEOUT_S: Final = 5.0
 # edttake -U writes unsigned 16-bit pixels
 BYTES_PER_PIXEL: Final = 2
-# SDK units below this are EDT boards: CommType.EDT_CL (0) plus the board index
-EDT_UNITS: Final = 0x10000
-# edttake accepts Camera Link channels 0 to 2
-MAX_CHANNEL: Final = 2
+DEFAULT_INITCAM: Final = "/opt/EDTpdv/initcam"
+# initcam loads the board's FPGA and config in about a second
+INITCAM_TIMEOUT_S: Final = 30.0
+# Keys that may be empty: without an executable streaming is refused, without an EDT config
+# the board is left as it is
+OPTIONAL_KEYS: Final = frozenset({"executable", "edt_config"})
 
 Shape = tuple[int, int]
 
@@ -59,6 +61,9 @@ class GrabberSettings:
     executable: str = ""
     library: str = DEFAULT_LIBRARY
     stream: str = "nuvu_frame"
+    initcam: str = DEFAULT_INITCAM
+    # Sets the frame size edttake takes and the serial line's command terminator
+    edt_config: str = ""
 
     @classmethod
     def from_section(cls, section: Any) -> GrabberSettings:
@@ -68,41 +73,20 @@ class GrabberSettings:
         :raises ValueError: on an unknown key
         """
         if not isinstance(section, Mapping):
-            raise TypeError("grabber must be a mapping of executable, library and stream")
+            raise TypeError("grabber must be a mapping of grabber settings")
         known = {field.name for field in dataclasses.fields(cls)}
         if unknown := sorted(set(section) - known):
             raise ValueError(f"unknown key grabber.{unknown[0]}")
         for key, value in section.items():
-            if not isinstance(value, str) or (key != "executable" and not value):
+            if not isinstance(value, str) or (key not in OPTIONAL_KEYS and not value):
                 raise TypeError(f"grabber.{key} must be a non-empty string, got {value!r}")
         return cls(**section)
 
 
 def grabber_shape(buffer_size: tuple[int, int]) -> Shape:
-    """Frame shape (height, width) of the SDK's grabber buffer size (bytes per line, lines)."""
+    """Frame shape (height, width) of a grabber buffer size (bytes per line, lines)."""
     width_bytes, height = buffer_size
     return height, width_bytes // BYTES_PER_PIXEL
-
-
-def check_pixel_depth(bits: int) -> None:
-    """Refuse pixels that do not take the two bytes each that edttake -U writes.
-
-    :raises RuntimeError: for 8 bits or fewer, or more than 16
-    """
-    if not 8 < bits <= 8 * BYTES_PER_PIXEL:
-        raise RuntimeError(f"camera sends {bits}-bit pixels; the grabber writes "
-                           f"{8 * BYTES_PER_PIXEL}-bit pixels")
-
-
-def edt_port(unit: int, channel: int) -> tuple[int, int]:
-    """EDT board and channel for edttake from the SDK's unit and channel.
-
-    :raises RuntimeError: if they are auto-detect values or not on an EDT board
-    """
-    if not 0 <= unit < EDT_UNITS or not 0 <= channel <= MAX_CHANNEL:
-        raise RuntimeError(f"camera unit {unit:#x}, channel {channel:#x} is not an EDT board "
-                           "and channel; set hardware.camera.unit and channel in the config")
-    return unit, channel
 
 
 def _size(shape: Shape) -> str:
@@ -225,7 +209,7 @@ class Grabber:
         :param on_failure: called when the grabber exits by itself, before its stream is
             removed; the daemon stops the camera's acquisition there
         """
-        self.executable = settings.executable
+        self._settings = settings
         self.stream = StreamFile(settings.library, settings.stream, logger)
         # Why the grabber last stopped by itself; empty if it did not
         self.error = ""
@@ -257,6 +241,33 @@ class Grabber:
             run.watcher.join()
         return self.error
 
+    def set_up_board(self, port: tuple[int, int]) -> None:
+        """Load the EDT config into the board and channel in port with initcam.
+
+        Does nothing without an EDT config. initcam resets the channel, so it runs only while
+        the grabber is stopped, and before the serial line is opened: libpdv reads the command
+        terminator when it opens the channel.
+        :raises RuntimeError: if the grabber runs, or initcam fails or does not finish
+        """
+        settings = self._settings
+        if not settings.edt_config:
+            return
+        if self.running:
+            raise RuntimeError("initcam would reset the channel under the running grabber")
+        board, channel = port
+        command = [settings.initcam, "-u", str(board), "-c", str(channel),
+                   "-f", settings.edt_config]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                    timeout=INITCAM_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"initcam did not run: {error}") from error
+        if result.returncode != 0:
+            output = (result.stderr or result.stdout).strip().splitlines()
+            raise RuntimeError(f"initcam exited {result.returncode}: "
+                               f"{output[-1] if output else 'no output'}")
+        self._logger.info("Board set up: %s", " ".join(command))
+
     def start(self, shape: Shape, port: tuple[int, int]) -> None:
         """Start edttake on the EDT board and channel in port, for frames of shape.
 
@@ -269,12 +280,13 @@ class Grabber:
             return
         # Collect a run that ended by itself
         self.stop()
-        if not self.executable:
+        executable = self._settings.executable
+        if not executable:
             raise RuntimeError("grabber.executable is not set in the config")
         if self.stream.misplaced:
             raise RuntimeError(self.stream.misplaced)
         board, channel = port
-        command = [self.executable, "-s", self.stream.name, "-u", str(board), "-c", str(channel),
+        command = [executable, "-s", self.stream.name, "-u", str(board), "-c", str(channel),
                    "-U", "-l", RUN_UNTIL_STOPPED]
         if self.stream.fits(shape):
             command.append("-R")
@@ -284,7 +296,7 @@ class Grabber:
             process = subprocess.Popen(  # pylint: disable=consider-using-with
                 command, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
-            raise RuntimeError(f"cannot start grabber {self.executable}: {error}") from error
+            raise RuntimeError(f"cannot start grabber {executable}: {error}") from error
         self.error = ""
         stopping = threading.Event()
         watcher = threading.Thread(target=self._watch, args=(process, stopping),

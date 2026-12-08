@@ -1,4 +1,4 @@
-"""Tests for the Nuvu daemon's frame grabber control, with a fake edttake and the fake SDK.
+"""Tests for the Nuvu daemon's frame grabber control, with a fake edttake and camera.
 
 The tests that look at the stream skip where libImageStreamIO is not installed (CI).
 """
@@ -14,27 +14,11 @@ from typing import Any
 import image_stream
 import nuvu_grabber
 import pytest
-from fake_edttake import (
-    EXIT_ENV,
-    IGNORE_SIGINT_ENV,
-    READY,
-    SESSION,
-    SHAPE_ENV,
-    STOPPED,
-    shape_text,
-)
-from fake_sdk import FRAME_SHAPE, SHUTTER_CLOSE, FakeSdk
+from fake_camera import FRAME_SHAPE, SHUTTER_CLOSE, FakeCamera
+from fake_edttake import EXIT_ENV, IGNORE_SIGINT_ENV, READY, SESSION, STOPPED
 from image_stream import SHM_DIR_ENV, StreamError, stream_filename
 from keyword_client import Started, get, keywords, put, wait_for
-from nuvu import NC_AUTO_CHANNEL, NC_AUTO_UNIT  # pylint: disable=no-name-in-module
-from nuvu.sdk import GrabberUse
-from nuvu_grabber import (
-    Grabber,
-    GrabberSettings,
-    check_pixel_depth,
-    edt_port,
-    grabber_shape,
-)
+from nuvu_grabber import Grabber, GrabberSettings, grabber_shape
 from stream_maker import INT16, create_stream
 
 HALF_FRAME = (FRAME_SHAPE[0] // 2, FRAME_SHAPE[1] // 2)
@@ -91,43 +75,57 @@ def test_bad_grabber_config_stops_start(make_daemon: Callable[[dict[str, Any]], 
         make_daemon(nuvu_config).on_start()
 
 
-def test_grabber_shape_and_port() -> None:
-    """The SDK's buffer width is in bytes; only an EDT board and channel go to edttake."""
-    assert grabber_shape((256, 130)) == (130, 128)
-    assert edt_port(0, 1) == (0, 1)
-    for unit, channel in ((NC_AUTO_UNIT, 0), (0, NC_AUTO_CHANNEL)):
-        with pytest.raises(RuntimeError, match="not an EDT board"):
-            edt_port(unit, channel)
+def test_grabber_shape() -> None:
+    """The grabber buffer width is in bytes; edttake's pixels take two."""
+    assert grabber_shape((256, 134)) == (134, 128)
 
 
-def test_pixel_depth_fits_two_bytes() -> None:
-    """Any depth that fills edttake's 2-byte pixels passes; 8 bits or more than 16 does not."""
-    for bits in (9, 14, 16):
-        check_pixel_depth(bits)
-    for bits in (8, 18):
-        with pytest.raises(RuntimeError, match=f"{bits}-bit pixels"):
-            check_pixel_depth(bits)
+def test_board_setup_skipped_without_edt_config() -> None:
+    """Without an EDT config initcam does not run, so the board keeps its setup."""
+    grabber = Grabber(GrabberSettings(initcam="/nonexistent/initcam"),
+                      logging.getLogger(__name__), on_failure=lambda: None)
+    grabber.set_up_board((0, 0))
 
 
-@pytest.mark.usefixtures("started")
-def test_connect_sets_serial_only(fake_sdk: FakeSdk) -> None:
-    """Connecting leaves the images to the grabber."""
-    assert fake_sdk.state["grabber_use"] == GrabberUse.SERIAL_ONLY
+def test_board_setup_reports_a_missing_initcam() -> None:
+    """An initcam that cannot run is an error naming why."""
+    grabber = Grabber(GrabberSettings(initcam="/nonexistent/initcam", edt_config="hnu.cfg"),
+                      logging.getLogger(__name__), on_failure=lambda: None)
+    with pytest.raises(RuntimeError, match="initcam did not run"):
+        grabber.set_up_board((0, 0))
 
 
-def test_streaming_runs_grabber_and_camera(started: Started, fake_sdk: FakeSdk,
+def test_board_setup_refused_while_grabbing(fake_edttake: pathlib.Path,
+                                            grabber_log: pathlib.Path,
+                                            milk_library_path: str) -> None:
+    """initcam would reset the channel under edttake, so it waits for the grabber to stop."""
+    settings = GrabberSettings(executable=str(fake_edttake), library=milk_library_path,
+                               stream="tinitcam", initcam="/nonexistent/initcam",
+                               edt_config="hnu.cfg")
+    grabber = Grabber(settings, logging.getLogger(__name__), on_failure=lambda: None)
+    try:
+        grabber.start(FRAME_SHAPE, (0, 0))
+        _wait_ready(grabber_log)
+        with pytest.raises(RuntimeError, match="under the running grabber"):
+            grabber.set_up_board((0, 0))
+    finally:
+        grabber.stop()
+
+
+def test_streaming_runs_grabber_and_camera(started: Started, fake_camera: FakeCamera,
                                            grabber_log: pathlib.Path) -> None:
     """Streaming starts edttake until SIGINT, then the camera; stopping ends both."""
     daemon, kws = started
     assert put(kws["isstreaming"], True)["ok"]
     _wait_ready(grabber_log)
     assert _runs(grabber_log) == [f"-s {_stream_name(daemon)} -u 0 -c 0 -U -l 0"]
-    assert fake_sdk.state["acquiring"] == 1
+    assert fake_camera.acquiring
+    assert fake_camera.sent[-1] == "re -1"
     assert get(kws["isstreaming"]) is True
 
     assert put(kws["isstreaming"], False)["ok"]
     assert _lines(grabber_log)[-1] == STOPPED
-    assert fake_sdk.state["acquiring"] == 0
+    assert not fake_camera.acquiring
     assert get(kws["isstreaming"]) is False
     assert get(kws["streamingerror"]) == ""
 
@@ -143,7 +141,7 @@ def test_grabber_has_its_own_session(started: Started, grabber_log: pathlib.Path
 
 def test_streaming_refused_without_executable(make_daemon: Callable[[dict[str, Any]], Any],
                                               nuvu_config: dict[str, Any],
-                                              fake_sdk: FakeSdk) -> None:
+                                              fake_camera: FakeCamera) -> None:
     """Until edttake is configured, streaming is refused and the camera does not start."""
     nuvu_config["grabber"]["executable"] = ""
     daemon = make_daemon(nuvu_config)
@@ -151,11 +149,11 @@ def test_streaming_refused_without_executable(make_daemon: Callable[[dict[str, A
     reply = put(keywords(daemon)["isstreaming"], True)
     assert not reply["ok"]
     assert "grabber.executable is not set" in reply["error"]
-    assert fake_sdk.state["acquiring"] == 0
+    assert not fake_camera.acquiring
 
 
 def test_streaming_refused_into_tmp(make_daemon: Callable[[dict[str, Any]], Any],
-                                    nuvu_config: dict[str, Any], fake_sdk: FakeSdk,
+                                    nuvu_config: dict[str, Any], fake_camera: FakeCamera,
                                     grabber_log: pathlib.Path,
                                     monkeypatch: pytest.MonkeyPatch) -> None:
     """Without MILK_SHM_DIR or /milk/shm the stream would land in the unit's private /tmp."""
@@ -168,46 +166,17 @@ def test_streaming_refused_into_tmp(make_daemon: Callable[[dict[str, Any]], Any]
     reply = put(kws["isstreaming"], True)
     assert not reply["ok"]
     assert "restart the daemon" in reply["error"]
-    assert fake_sdk.state["acquiring"] == 0
+    assert not fake_camera.acquiring
     assert not _runs(grabber_log)
 
 
-def test_streaming_refused_for_8_bit_pixels(make_daemon: Callable[[dict[str, Any]], Any],
-                                            nuvu_config: dict[str, Any],
-                                            fake_sdk: FakeSdk) -> None:
-    """Pixels edttake would misread refuse streaming before the camera or grabber starts."""
-    fake_sdk.state["pixel_depth"] = 8
-    daemon = make_daemon(nuvu_config)
-    daemon.on_start()
-    kws = keywords(daemon)
-    reply = put(kws["isstreaming"], True)
-    assert not reply["ok"]
-    assert "8-bit pixels" in reply["error"]
-    assert get(kws["isstreaming"]) is False
-    assert fake_sdk.state["acquiring"] == 0
-
-
-def test_streaming_refused_without_serial_only(make_daemon: Callable[[dict[str, Any]], Any],
-                                               nuvu_config: dict[str, Any],
-                                               fake_sdk: FakeSdk) -> None:
-    """If the SDK stays in normal mode it would take the frames, so streaming is refused."""
-    fake_sdk.serial_only_refused = True
-    daemon = make_daemon(nuvu_config)
-    daemon.on_start()
-    kws = keywords(daemon)
-    assert get(kws["isconnected"]) is True
-    reply = put(kws["isstreaming"], True)
-    assert not reply["ok"]
-    assert "serial-only" in reply["error"]
-    assert get(kws["isstreaming"]) is False
-
-
 def test_live_settings_keep_streaming(started: Started, grabber_log: pathlib.Path) -> None:
-    """Exposure, waiting time and shutter change without restarting the grabber."""
+    """Exposure, waiting time, EM gain and shutter change without restarting the grabber."""
     _, kws = started
     assert put(kws["isstreaming"], True)["ok"]
     _wait_ready(grabber_log)
-    for name, value in (("exposuretime", 5.0), ("waitingtime", 1.0), ("shutter", "close")):
+    for name, value in (("exposuretime", 5.0), ("waitingtime", 1.0), ("emgain", 1),
+                        ("shutter", "open")):
         assert put(kws[name], value)["ok"], name
     assert len(_runs(grabber_log)) == 1
     assert get(kws["isstreaming"]) is True
@@ -215,27 +184,36 @@ def test_live_settings_keep_streaming(started: Started, grabber_log: pathlib.Pat
 
 @pytest.mark.usefixtures("milk_library")
 def test_restart_reuses_a_stream_that_fits(started: Started, grabber_log: pathlib.Path,
-                                           monkeypatch: pytest.MonkeyPatch) -> None:
-    """A setting that keeps the frame size reuses the stream; one that changes it does not."""
+                                           fake_camera: FakeCamera) -> None:
+    """A restarting setting stops the camera and grabber, then reuses the stream."""
     daemon, kws = started
     assert put(kws["isstreaming"], True)["ok"]
     _wait_ready(grabber_log)
-    assert put(kws["analoggain"], 2)["ok"]
+    fake_camera.sent.clear()
+    assert put(kws["readoutmode"], 2)["ok"]
     _wait_ready(grabber_log, runs=2)
+    assert fake_camera.sent.index("abort") < fake_camera.sent.index("ld 2")
+    assert fake_camera.sent[-1] == "re -1"
     assert _runs(grabber_log)[-1].endswith(" -R")
-
-    monkeypatch.setenv(SHAPE_ENV, shape_text(HALF_FRAME))
-    assert put(kws["binning"], "2,2")["ok"]
-    _wait_ready(grabber_log, runs=3)
-    assert not _runs(grabber_log)[-1].endswith(" -R")
-    assert get(kws["streamstatus"]).startswith(f"ok: {HALF_FRAME[1]}x{HALF_FRAME[0]} uint16")
-    assert get(kws["isstreaming"]) is True
+    assert get(kws["streamstatus"]).startswith(f"ok: {FRAME_SHAPE[1]}x{FRAME_SHAPE[0]} uint16")
     assert _stream_name(daemon) in _runs(grabber_log)[-1]
 
 
 @pytest.mark.usefixtures("milk_library")
+def test_restart_replaces_a_stream_that_does_not_fit(started: Started,
+                                                     grabber_log: pathlib.Path,
+                                                     milk_library: ctypes.CDLL) -> None:
+    """A stream of another size, e.g. left by another camera setup, is replaced."""
+    daemon, kws = started
+    create_stream(milk_library, _stream_name(daemon), HALF_FRAME)
+    assert put(kws["isstreaming"], True)["ok"]
+    _wait_ready(grabber_log)
+    assert not _runs(grabber_log)[-1].endswith(" -R")
+
+
+@pytest.mark.usefixtures("milk_library")
 def test_grabber_failure_stops_camera_and_removes_stream(
-        started: Started, fake_sdk: FakeSdk, milk_library: ctypes.CDLL,
+        started: Started, fake_camera: FakeCamera, milk_library: ctypes.CDLL,
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A grabber that exits by itself is reported; the camera stops and the stream goes."""
     daemon, kws = started
@@ -244,7 +222,7 @@ def test_grabber_failure_stops_camera_and_removes_stream(
     wait_for(lambda: f"code {FAILURE_CODE}" in get(kws["streamingerror"]), "grabber failure")
     wait_for(lambda: not stream_filename(milk_library, _stream_name(daemon)).exists(),
              "stream removed")
-    wait_for(lambda: fake_sdk.state["acquiring"] == 0, "acquisition stopped")
+    wait_for(lambda: not fake_camera.acquiring, "acquisition stopped")
     assert get(kws["isstreaming"]) is False
 
 
@@ -287,7 +265,8 @@ def test_streamstatus(started: Started, milk_library: ctypes.CDLL) -> None:
     assert get(kws["streamstatus"]) == (f"idle: {FRAME_SHAPE[1]}x{FRAME_SHAPE[0]} uint16, "
                                         "0 frames, no writer")
     create_stream(milk_library, name, HALF_FRAME)
-    assert get(kws["streamstatus"]).startswith("incompatible: 64x64, the camera gives 128x128")
+    assert get(kws["streamstatus"]).startswith(
+        f"incompatible: 64x67, the camera gives {FRAME_SHAPE[1]}x{FRAME_SHAPE[0]}")
     create_stream(milk_library, name, FRAME_SHAPE, datatype=INT16)
     assert get(kws["streamstatus"]) == "incompatible: not a 2-D uint16 stream"
 
@@ -305,13 +284,10 @@ def test_streamstatus_names_the_running_grabber(started: Started,
     assert get(kws["streamstatus"]) == f"idle: {size}, no writer"
 
 
-def test_imageregion(started: Started, fake_sdk: FakeSdk) -> None:
-    """imageregion says where the image sits in the grabber buffer and follows binning."""
+def test_imageregion(started: Started) -> None:
+    """imageregion says where the 128 x 130 image sits in the 128 x 134 frame."""
     _, kws = started
-    assert get(kws["imageregion"]) == "0,0,128,128"
-    fake_sdk.state["image_offset"] = (0, 2)
-    assert put(kws["binning"], "2,2")["ok"]
-    assert get(kws["imageregion"]) == "0,2,64,64"
+    assert get(kws["imageregion"]) == "0,4,128,130"
 
 
 def test_stream_library_missing(make_daemon: Callable[[dict[str, Any]], Any],
@@ -333,7 +309,7 @@ def test_stream_library_missing(make_daemon: Callable[[dict[str, Any]], Any],
         daemon.grabber.stop()
 
 
-def test_safe_stops_grabber(started: Started, fake_sdk: FakeSdk,
+def test_safe_stops_grabber(started: Started, fake_camera: FakeCamera,
                             grabber_log: pathlib.Path) -> None:
     """safe stops the acquisition and the grabber."""
     _, kws = started
@@ -341,30 +317,28 @@ def test_safe_stops_grabber(started: Started, fake_sdk: FakeSdk,
     _wait_ready(grabber_log)
     assert put(kws["safe"], True)["ok"]
     assert get(kws["isstreaming"]) is False
-    assert fake_sdk.state["acquiring"] == 0
+    assert not fake_camera.acquiring
     assert _lines(grabber_log)[-1] == STOPPED
 
 
-def test_camera_is_safe_before_the_grabber_stops(started: Started, fake_sdk: FakeSdk,
+def test_camera_is_safe_before_the_grabber_stops(started: Started, fake_camera: FakeCamera,
                                                 grabber_log: pathlib.Path,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """A grabber slow to stop cannot hold up EM gain and the shutter, even on a service stop."""
     daemon, kws = started
     assert put(kws["isstreaming"], True)["ok"]
     _wait_ready(grabber_log)
-    fake_sdk.state.update(cold=True, em_gain=50, shutter=1)
-    fake_sdk.state["temps"][0] = -60.0
-    when_stopped: list[tuple[int, int, int]] = []
+    fake_camera.make_unsafe()
+    when_stopped: list[tuple[bool, int, int]] = []
     stop = daemon.grabber.stop
 
     def record_then_stop() -> None:
-        state = fake_sdk.state
-        when_stopped.append((state["acquiring"], state["em_gain"], state["shutter"]))
+        when_stopped.append((fake_camera.acquiring, fake_camera.em_raw, fake_camera.shutter))
         stop()
 
     monkeypatch.setattr(daemon.grabber, "stop", record_then_stop)
     daemon.on_stop()
-    assert when_stopped[0] == (0, 1, SHUTTER_CLOSE)
+    assert when_stopped[0] == (False, 0, SHUTTER_CLOSE)
 
 
 @pytest.mark.usefixtures("milk_library")
@@ -379,7 +353,7 @@ def test_stop_leaves_stream(started: Started, grabber_log: pathlib.Path,
     assert stream_filename(milk_library, _stream_name(daemon)).exists()
 
 
-def test_repeated_start_keeps_one_grabber(started: Started, fake_sdk: FakeSdk,
+def test_repeated_start_keeps_one_grabber(started: Started, fake_camera: FakeCamera,
                                           grabber_log: pathlib.Path) -> None:
     """Writing isstreaming true while streaming restarts neither the grabber nor the camera."""
     _, kws = started
@@ -387,7 +361,7 @@ def test_repeated_start_keeps_one_grabber(started: Started, fake_sdk: FakeSdk,
     _wait_ready(grabber_log)
     assert put(kws["isstreaming"], True)["ok"]
     assert len(_runs(grabber_log)) == 1
-    assert fake_sdk.names().count("ncCamStart") == 1
+    assert fake_camera.sent.count("re -1") == 1
 
 
 def test_grabber_start_while_running_is_ignored(fake_edttake: pathlib.Path,
@@ -408,7 +382,7 @@ def test_grabber_start_while_running_is_ignored(fake_edttake: pathlib.Path,
 
 
 def test_grabber_that_cannot_run(make_daemon: Callable[[dict[str, Any]], Any],
-                                 nuvu_config: dict[str, Any], fake_sdk: FakeSdk,
+                                 nuvu_config: dict[str, Any], fake_camera: FakeCamera,
                                  tmp_path: pathlib.Path) -> None:
     """An executable the system cannot run refuses streaming before the camera starts."""
     not_executable = tmp_path / "not_executable"
@@ -419,16 +393,17 @@ def test_grabber_that_cannot_run(make_daemon: Callable[[dict[str, Any]], Any],
     reply = put(keywords(daemon)["isstreaming"], True)
     assert not reply["ok"]
     assert "cannot start grabber" in reply["error"]
-    assert fake_sdk.state["acquiring"] == 0
+    assert not fake_camera.acquiring
 
 
 @pytest.mark.usefixtures("grabber_log")
-def test_camera_that_does_not_start_stops_the_grabber(started: Started, fake_sdk: FakeSdk,
+def test_camera_that_does_not_start_stops_the_grabber(started: Started,
+                                                      fake_camera: FakeCamera,
                                                       caplog: pytest.LogCaptureFixture) -> None:
     """If the camera refuses to start, the grabber started for it is stopped again."""
     _, kws = started
     caplog.set_level(logging.INFO)
-    fake_sdk.failing.add("ncCamStart")
+    fake_camera.refused.add("re")
     reply = put(kws["isstreaming"], True)
     assert not reply["ok"]
     assert "did not start acquiring" in reply["error"]
@@ -438,7 +413,7 @@ def test_camera_that_does_not_start_stops_the_grabber(started: Started, fake_sdk
 
 
 @pytest.mark.usefixtures("grabber_log")
-def test_grabber_that_dies_before_the_camera_starts(started: Started, fake_sdk: FakeSdk,
+def test_grabber_that_dies_before_the_camera_starts(started: Started, fake_camera: FakeCamera,
                                                     monkeypatch: pytest.MonkeyPatch) -> None:
     """The daemon stops the acquisition its grabber can no longer take, and says why."""
     daemon, kws = started
@@ -453,17 +428,17 @@ def test_grabber_that_dies_before_the_camera_starts(started: Started, fake_sdk: 
     reply = put(kws["isstreaming"], True)
     assert not reply["ok"]
     assert f"grabber stopped: grabber exited by itself with code {FAILURE_CODE}" in reply["error"]
-    assert fake_sdk.state["acquiring"] == 0
+    assert not fake_camera.acquiring
 
 
-def test_camera_that_will_not_stop_after_grabber_exit(started: Started, fake_sdk: FakeSdk,
+def test_camera_that_will_not_stop_after_grabber_exit(started: Started, fake_camera: FakeCamera,
                                                       grabber_log: pathlib.Path,
                                                       caplog: pytest.LogCaptureFixture) -> None:
     """A grabber killed from outside is reported, and so is a camera that will not stop."""
     _, kws = started
     assert put(kws["isstreaming"], True)["ok"]
     _wait_ready(grabber_log)
-    fake_sdk.failing.add("ncCamAbort")
+    fake_camera.refused.add("abort")
     os.kill(_grabber_pid(grabber_log), signal.SIGTERM)
     wait_for(lambda: "Could not stop the acquisition" in caplog.text, "failure logged")
     assert get(kws["streamingerror"]) == f"grabber exited by itself with code {-signal.SIGTERM}"
