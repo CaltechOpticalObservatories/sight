@@ -141,17 +141,19 @@ def test_runner_sends_every_step_then_finishes() -> None:
 
 
 def test_runner_stops_between_steps() -> None:
-    """stop waits for the routine and passes why and where the mirror should go."""
+    """stop waits for the routine, passes why and where the mirror should go, and returns
+    the routine it stopped."""
     runner, recorder = RoutineRunner(LOGGER), Recorder()
-    runner.start(_routine(100, hold_s=10.0), recorder.step, recorder.finish)
+    routine = _routine(100, hold_s=10.0)
+    runner.start(routine, recorder.step, recorder.finish)
     assert recorder.first_step.wait(5.0)
     with pytest.raises(RuntimeError, match="a routine is running"):
         runner.start(_routine(1), recorder.step, recorder.finish)
-    runner.stop("routinestop", return_to_bias=True)
+    assert runner.stop("routinestop", return_to_bias=True) is routine
     assert not runner.running and len(recorder.sent) == 1
     assert recorder.endings == [("stopped test by routinestop", True)]
     assert runner.status == "stopped test by routinestop"
-    runner.stop("again", return_to_bias=False)
+    assert runner.stop("again", return_to_bias=False) is None
     assert len(recorder.endings) == 1
 
 

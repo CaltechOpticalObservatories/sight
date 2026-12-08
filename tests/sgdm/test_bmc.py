@@ -1,5 +1,6 @@
 """Tests for the BMC DM daemon against a fake SDK and the Sight driver config."""
 import json
+import logging
 import math
 import pathlib
 from collections.abc import Callable, Iterator
@@ -110,31 +111,91 @@ def test_flat_by_name_ramps_from_the_current_shape(started: Started) -> None:
     ("bmc_basic", "exceeds maxneighborstep"),
     ("nonesuch", "no flat 'nonesuch'"),
 ])
-def test_refused_flat_sends_nothing(started: Started, name: str, error: str) -> None:
-    """BMC's factory flat bends too sharply for the guard, and unknown flats are refused."""
+def test_refused_flat_sends_nothing(started: Started, name: str, error: str,
+                                    caplog: pytest.LogCaptureFixture) -> None:
+    """BMC's factory flat bends too sharply for the guard, and unknown flats are refused;
+    each refusal is logged with its reason."""
     _daemon, keyword = started
-    reply = put(keyword["flat"], name)
+    with caplog.at_level(logging.WARNING):
+        reply = put(keyword["flat"], name)
     assert not reply["ok"] and error in reply["error"]
+    assert f"Refused flat {name!r}: " in caplog.text and error in caplog.text
     assert not _sdk().sent
     assert get(keyword["mirrorstate"]) == "zeroed"
 
 
-def test_after_a_crash_the_saved_shape_is_held(make_daemon: Callable[[dict[str, Any]], Any],
-                                               bmc_config: dict[str, Any],
-                                               tmp_path: pathlib.Path) -> None:
-    """A clean stop saves zero, so a saved shape means the box still holds it: it is
-    reported, restore keeps it, and ramps start from it."""
+@pytest.fixture(name="crashed")
+def fixture_crashed(make_daemon: Callable[[dict[str, Any]], Any], bmc_config: dict[str, Any],
+                    tmp_path: pathlib.Path) -> Iterator[Started]:
+    """A daemon started after a session that crashed holding inst; it is stopped afterwards."""
     (tmp_path / "state").mkdir()
     np.save(tmp_path / "state" / LAST_COMMAND_FILE, _flat("inst"))
     daemon = make_daemon(bmc_config)
     daemon.on_start()
-    keyword = keywords(daemon)
-    assert not _sdk().sent and get(keyword["mirrorstate"]) == "holding"
+    yield daemon, keywords(daemon)
+    daemon.on_stop()
+
+
+def test_after_a_crash_commands_wait_for_held(crashed: Started) -> None:
+    """A clean stop saves zero, so a saved shape means a crash: the box holds it or was
+    power-cycled to zero, and every command is refused until held says which."""
+    _daemon, keyword = crashed
+    assert not _sdk().sent
+    assert get(keyword["mirrorstate"]) == "unconfirmed" and get(keyword["held"]) == "unconfirmed"
+    assert get(keyword["status"]).startswith("unconfirmed: the last session did not close")
+    for name, value in (("restore", True), ("zero", True), ("flatten", True),
+                        ("poke", "309,0.05"), ("routine", {"name": "flash_edge"}),
+                        ("saveshape", {"name": "crash"}), ("actuator", {"index": 0, "value": 0.1})):
+        reply = put(keyword[name], value)
+        assert not reply["ok"] and "held saved" in reply["error"], (name, reply)
+    assert not put(keyword["held"], "maybe")["ok"]
+    assert not _sdk().sent
+
+
+def test_held_saved_ramps_from_the_saved_shape(crashed: Started, tmp_path: pathlib.Path) -> None:
+    """held saved sends nothing; restore keeps the shape and ramps start from it."""
+    _daemon, keyword = crashed
+    assert put(keyword["held"], "saved")["ok"]
+    assert not _sdk().sent
+    assert get(keyword["mirrorstate"]) == "holding" and get(keyword["held"]) == "confirmed"
+    assert _history_descriptions(tmp_path) == ["held saved"]
     assert put(keyword["restore"], True)["ok"]
     np.testing.assert_allclose(_sdk().sent, [_flat("inst")])
     assert put(keyword["zero"], True)["ok"]
     _assert_ramped(_sdk().sent[1:], _flat("inst"), np.zeros(648))
+    reply = put(keyword["held"], "zero")
+    assert not reply["ok"] and "nothing to confirm" in reply["error"]
+
+
+def test_held_zero_sends_one_zero(crashed: Started) -> None:
+    """held zero sends a single zero, then restore ramps up to the crashed shape."""
+    _daemon, keyword = crashed
+    assert put(keyword["held"], "zero")["ok"]
+    np.testing.assert_allclose(_sdk().sent, [np.zeros(648)])
+    assert get(keyword["mirrorstate"]) == "zeroed" and get(keyword["lastcommand"]) == "held zero"
+    assert put(keyword["restore"], True)["ok"]
+    _assert_ramped(_sdk().sent[1:], np.zeros(648), _flat("inst"))
+
+
+def test_stop_before_held_closes_without_the_ramp(crashed: Started,
+                                                 make_daemon: Callable[[dict[str, Any]], Any],
+                                                 bmc_config: dict[str, Any]) -> None:
+    """A stop before held sends nothing and closes, and the next start asks again."""
+    daemon, _keyword = crashed
     daemon.on_stop()
+    assert not _sdk().sent and _sdk().close_count == 1
+    again = make_daemon(bmc_config)
+    again.on_start()
+    assert get(keywords(again)["mirrorstate"]) == "unconfirmed"
+    again.on_stop()
+
+
+def test_held_on_a_clean_start(started: Started) -> None:
+    """After a clean stop there is nothing to confirm."""
+    _daemon, keyword = started
+    assert get(keyword["held"]) == "confirmed"
+    reply = put(keyword["held"], "saved")
+    assert not reply["ok"] and "nothing to confirm" in reply["error"]
 
 
 def test_restore_after_a_clean_close(started: Started) -> None:
@@ -327,6 +388,7 @@ def test_saveshape_then_apply_it_by_name(started: Started, tmp_path: pathlib.Pat
     np.testing.assert_allclose(np.load(saved / "inst_copy.npy"), INST.flats["inst"])
     sidecar = json.loads((saved / "inst_copy.json").read_text(encoding="utf-8"))
     assert sidecar["note"] == "test" and sidecar["last_command"] == "flat inst"
+    assert sidecar["last_command_note"] == ""
     assert sidecar["config"] == "Sight DM" and sidecar["soft_limits"] == [0.0, 0.98]
     assert {"time", "max_neighbor_step", "sight_commit", "driver_commit"} <= sidecar.keys()
     assert "inst_copy" in get(keyword["shapes"]).split(";")
@@ -336,6 +398,16 @@ def test_saveshape_then_apply_it_by_name(started: Started, tmp_path: pathlib.Pat
     assert put(keyword["shape"], "inst_copy")["ok"]
     _assert_ramped(_sdk().sent[before:], np.zeros(648), _flat("inst"))
     assert get(keyword["shape"]) == "inst_copy" and get(keyword["flat"]) == ""
+
+
+def test_saveshape_keeps_the_command_note(started: Started, tmp_path: pathlib.Path) -> None:
+    """A shape saved after a command with a note records that note."""
+    _daemon, keyword = started
+    assert put(keyword["command"], {"values": [0.1] * 648, "note": "piston"})["ok"]
+    assert put(keyword["saveshape"], {"name": "piston"})["ok"]
+    sidecar = json.loads((tmp_path / "state" / "shapes" / "piston.json").read_text(
+        encoding="utf-8"))
+    assert sidecar["last_command"] == "command" and sidecar["last_command_note"] == "piston"
 
 
 def test_shape_from_an_absolute_path(started: Started, tmp_path: pathlib.Path) -> None:
@@ -400,6 +472,21 @@ def test_routine_stops(started: Started, name: str, value: Any, status: str,
     np.testing.assert_allclose(_sdk().sent[-1], _flat("inst") if end == "inst" else 0.0)
 
 
+def test_restore_after_a_routine_stopped_by_disconnect(started: Started) -> None:
+    """A disconnect in the middle of a routine keeps its bias, not its frame, for restore."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    slow = {"name": "flash_edge", "parameters": {"amplitude": 0.01, "pause_s": 10.0}}
+    assert put(keyword["routine"], slow)["ok"]
+    wait_for(lambda: get(keyword["routinestatus"]).startswith("running flash_edge: step 1"),
+             "the first step")
+    assert not np.allclose(_sdk().sent[-1], _flat("inst"))
+    assert put(keyword["isconnected"], False)["ok"]
+    assert put(keyword["isconnected"], True)["ok"]
+    assert put(keyword["restore"], True)["ok"]
+    np.testing.assert_allclose(FakeBmcDm.instances[-1].sent[-1], _flat("inst"))
+
+
 def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, Any]], Any],
                                              bmc_config: dict[str, Any],
                                              tmp_path: pathlib.Path) -> None:
@@ -440,6 +527,7 @@ def test_release_zeroes_closes_and_refuses_everything(closing: Started,
     assert get(keyword["mirrorstate"]) == "released" and get(keyword["isconnected"]) is False
     assert get(keyword["status"]).startswith("released:")
     assert _history_descriptions(tmp_path)[-1] == "release: zero"
+    assert get(keyword["lastcommand"]) == "release: zero"
     for name, value in (("safe", True), ("flatten", True), ("zero", True), ("restore", True),
                         ("isconnected", True), ("poke", "309,0.05"),
                         ("routine", {"name": "flash_edge"})):
@@ -452,8 +540,10 @@ def test_release_zeroes_closes_and_refuses_everything(closing: Started,
     assert _sdk().calls_after_close == 0 and len(FakeBmcDm.instances) == 1
 
 
-def test_takeover_reads_only(closing: Started, cards: pathlib.Path) -> None:
-    """takeover fails while the card cannot be opened, then opens it without sending."""
+def test_takeover_reads_only(closing: Started, cards: pathlib.Path,
+                             tmp_path: pathlib.Path) -> None:
+    """takeover fails while the card cannot be opened, then opens it without sending and
+    records it in the history."""
     _daemon, keyword = closing
     assert put(keyword["release"], True)["ok"]
     (cards / "bmc_mdrv0").unlink()
@@ -462,6 +552,7 @@ def test_takeover_reads_only(closing: Started, cards: pathlib.Path) -> None:
     (cards / "bmc_mdrv0").touch()
     assert put(keyword["takeover"], True)["ok"]
     assert get(keyword["mirrorstate"]) == "zeroed" and not FakeBmcDm.instances[-1].sent
+    assert _history_descriptions(tmp_path)[-1] == "takeover"
     assert not put(keyword["takeover"], True)["ok"]
     assert put(keyword["flatten"], True)["ok"]
 

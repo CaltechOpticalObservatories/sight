@@ -73,6 +73,9 @@ The reason prints with the refusal, and nothing moves. Common ones:
 - "not connected": `libby modify sgdm.bmc.isconnected true`.
 - "released to the fast control; takeover first": the RTC has the mirror;
   `libby modify sgdm.bmc.takeover 1` when it is done.
+- "the last session did not close cleanly": the daemon crashed holding a shape. If the
+  box stayed on, `libby modify sgdm.bmc.held saved`; if it was power-cycled since,
+  `libby modify sgdm.bmc.held zero`. Commands work again after either.
 
 More: `bmc_build/testing.rst` (how the daemon is tested, known issues) and the module
 docstring of `daemons/sgdm/bmc`.

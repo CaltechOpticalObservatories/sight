@@ -1,6 +1,8 @@
 """Common base for the SIGHT daemons: transport, broker and config sources."""
 
 import os
+import signal
+import threading
 from typing import Optional
 from urllib.parse import quote
 
@@ -46,3 +48,14 @@ class SightDaemon(LibbyDaemon):
                          env_prefix: Optional[str] = "LIBBY_") -> "SightDaemon":
         """Build a daemon, applying LIBBY_* environment overrides by default."""
         return super().from_config_file(path, daemon_id, env_prefix=env_prefix)
+
+    def serve(self) -> None:
+        """Serve until a stop request, SIGINT, SIGTERM or SIGHUP.
+
+        libby stops cleanly on SIGINT and SIGTERM only, so a daemon run by hand would die on
+        a hangup (its terminal or tmux server closing) without running on_stop.
+        """
+        # signal.signal() works only in the main thread, as libby's own handlers do
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGHUP, lambda _signum, _frame: self.request_stop())
+        super().serve()
