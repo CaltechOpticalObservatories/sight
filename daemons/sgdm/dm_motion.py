@@ -15,7 +15,6 @@ import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
@@ -126,34 +125,9 @@ class Routine:
     description: str
 
 
-class Ending(StrEnum):
-    """How a routine ended."""
-
-    DONE = "done"
-    STOPPED = "stopped"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class Outcome:
-    """How a routine ended, why, and whether the mirror should go back to its bias."""
-
-    ending: Ending
-    detail: str = ""
-    return_to_bias: bool = True
-
-    def describe(self, name: str) -> str:
-        """Return e.g. 'done turbulence', 'stopped turbulence by zero' or 'failed ...: why'."""
-        match self.ending:
-            case Ending.STOPPED:
-                return f"stopped {name} {self.detail}"
-            case Ending.FAILED:
-                return f"failed {name}: {self.detail}"
-        return f"done {name}"
-
-
 type Step = Callable[[FloatArray], None]
-type Finish = Callable[[Routine, Outcome], None]
+# Runs on the runner's thread with how the routine ended and whether to go back to its bias
+type Finish = Callable[[Routine, str, bool], None]
 
 
 class RoutineRunner:
@@ -168,12 +142,13 @@ class RoutineRunner:
         # Held while starting or stopping, so a second stop waits for the first to finish
         self._control = threading.Lock()
         self._stopping = threading.Event()
-        self._stop_request = Outcome(Ending.STOPPED)
+        self._stop_request = ("", True)
         self._status = "idle"
 
     @property
     def status(self) -> str:
-        """'idle', 'running <name>: step i of n', or how the last routine ended."""
+        """'idle', 'running <name>: step i of n', or how the last routine ended: 'done
+        <name>', 'stopped <name> by <what>' or 'failed <name>: <why>'."""
         return self._status
 
     @property
@@ -202,12 +177,22 @@ class RoutineRunner:
             thread = self._thread
             if thread is None or not thread.is_alive():
                 return
-            self._stop_request = Outcome(Ending.STOPPED, f"by {why}", return_to_bias)
+            self._stop_request = (why, return_to_bias)
             self._stopping.set()
             thread.join()
 
     def _run(self, routine: Routine, step: Step, finish: Finish) -> None:
-        outcome = Outcome(Ending.DONE)
+        ending, return_to_bias = self._send_steps(routine, step)
+        try:
+            finish(routine, ending, return_to_bias)
+        except (DMError, ValueError, RuntimeError) as error:
+            self._logger.error("Could not finish %s: %s", routine.description, error)
+            ending = f"failed {routine.name} while finishing: {error}"
+        self._status = ending
+        self._logger.info("Routine %s", ending)
+
+    def _send_steps(self, routine: Routine, step: Step) -> tuple[str, bool]:
+        """Send steps until done, stopped or failed; return how, and whether to go back."""
         total = len(routine.steps)
         try:
             for index, vector in enumerate(routine.steps, 1):
@@ -218,13 +203,8 @@ class RoutineRunner:
                 if self._stopping.wait(routine.hold_s):
                     break
         except (DMError, ValueError, RuntimeError) as error:
-            outcome = Outcome(Ending.FAILED, str(error), return_to_bias=False)
-        if outcome.ending is Ending.DONE and self._stopping.is_set():
-            outcome = self._stop_request
-        try:
-            finish(routine, outcome)
-        except (DMError, ValueError, RuntimeError) as error:
-            self._logger.error("Could not finish %s: %s", routine.description, error)
-            outcome = Outcome(Ending.FAILED, f"while finishing: {error}", return_to_bias=False)
-        self._status = outcome.describe(routine.name)
-        self._logger.info("Routine %s", self._status)
+            return f"failed {routine.name}: {error}", False
+        if self._stopping.is_set():
+            why, return_to_bias = self._stop_request
+            return f"stopped {routine.name} by {why}", return_to_bias
+        return f"done {routine.name}", True

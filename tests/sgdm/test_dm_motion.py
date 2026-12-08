@@ -10,9 +10,7 @@ import pytest
 from bmc_dm import ActuatorMap, FloatArray
 from dm_motion import (
     Checked,
-    Ending,
     MotionLimits,
-    Outcome,
     Routine,
     RoutineRunner,
     check,
@@ -117,7 +115,7 @@ class Recorder:
 
     def __init__(self, fail_at: int | None = None) -> None:
         self.sent: list[FloatArray] = []
-        self.outcomes: list[Outcome] = []
+        self.endings: list[tuple[str, bool]] = []
         self.fail_at = fail_at
         self.first_step = threading.Event()
 
@@ -128,9 +126,9 @@ class Recorder:
         self.sent.append(vector)
         self.first_step.set()
 
-    def finish(self, _routine: Routine, outcome: Outcome) -> None:
+    def finish(self, _routine: Routine, ending: str, return_to_bias: bool) -> None:
         """Record how the routine ended."""
-        self.outcomes.append(outcome)
+        self.endings.append((ending, return_to_bias))
 
 
 def test_runner_sends_every_step_then_finishes() -> None:
@@ -139,8 +137,7 @@ def test_runner_sends_every_step_then_finishes() -> None:
     runner.start(_routine(4), recorder.step, recorder.finish)
     wait_for(lambda: not runner.running, "the routine to end")
     assert len(recorder.sent) == 4
-    assert recorder.outcomes == [Outcome(Ending.DONE)]
-    assert runner.status == "done test"
+    assert recorder.endings == [("done test", True)] and runner.status == "done test"
 
 
 def test_runner_stops_between_steps() -> None:
@@ -152,10 +149,10 @@ def test_runner_stops_between_steps() -> None:
         runner.start(_routine(1), recorder.step, recorder.finish)
     runner.stop("routinestop", return_to_bias=True)
     assert not runner.running and len(recorder.sent) == 1
-    assert recorder.outcomes == [Outcome(Ending.STOPPED, "by routinestop", True)]
+    assert recorder.endings == [("stopped test by routinestop", True)]
     assert runner.status == "stopped test by routinestop"
     runner.stop("again", return_to_bias=False)
-    assert len(recorder.outcomes) == 1
+    assert len(recorder.endings) == 1
 
 
 def test_runner_reports_a_failed_step() -> None:
@@ -164,5 +161,5 @@ def test_runner_reports_a_failed_step() -> None:
     runner.start(_routine(5), recorder.step, recorder.finish)
     wait_for(lambda: not runner.running, "the routine to end")
     assert len(recorder.sent) == 2
-    assert recorder.outcomes == [Outcome(Ending.FAILED, "send failed", return_to_bias=False)]
+    assert recorder.endings == [("failed test: send failed", False)]
     assert runner.status == "failed test: send failed"

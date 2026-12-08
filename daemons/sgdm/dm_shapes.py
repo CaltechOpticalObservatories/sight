@@ -149,28 +149,30 @@ def parse_terms(text: str, what: str) -> list[tuple[int, float]]:
     return terms
 
 
-def poke_surface(actuator_map: ActuatorMap, terms: list[tuple[int, float]]) -> FloatArray:
-    """Return the sum of amplitude times each actuator's unit poke.
+def poke_surface(actuator_map: ActuatorMap, text: str) -> FloatArray:
+    """Return the sum of amplitude times each actuator's unit poke, from 'actuator,amplitude'
+    terms.
 
     Raises:
-        ValueError: if an actuator index is out of range
+        ValueError: if a term is malformed or an actuator index is out of range
     """
     vector = np.zeros(actuator_map.num_actuators)
-    for index, amplitude in terms:
+    for index, amplitude in parse_terms(text, "actuator"):
         if not 0 <= index < actuator_map.num_actuators:
             raise ValueError(f"actuator {index} is not 0 to {actuator_map.num_actuators - 1}")
         vector[index] += amplitude
     return actuator_map.to_surface(vector)
 
 
-def zernike_surface(actuator_map: ActuatorMap, terms: list[tuple[int, float]]) -> FloatArray:
-    """Return the sum of amplitude times each Zernike, every term but piston scaled to a
-    peak-to-valley of 1.
+def zernike_surface(actuator_map: ActuatorMap, text: str) -> FloatArray:
+    """Return the sum of amplitude times each Zernike, from 'noll,amplitude' terms, every term
+    but piston scaled to a peak-to-valley of 1.
 
     Raises:
-        ValueError: if a Noll index is below 1
+        ValueError: if a term is malformed or a Noll index is below 1
         RuntimeError: if poppy, which builds the Zernikes, is not installed
     """
+    terms = parse_terms(text, "noll")
     basis = zernikes(actuator_map, [noll for noll, _ in terms])
     surface = np.zeros(actuator_map.shape)
     for term, (_, amplitude) in zip(basis, terms, strict=True):

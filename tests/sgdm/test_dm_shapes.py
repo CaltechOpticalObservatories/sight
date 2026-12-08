@@ -100,21 +100,21 @@ def test_parse_terms_refuses(text: str) -> None:
 
 def test_poke_surface_adds_each_term() -> None:
     """Each actuator gets its amplitude, repeated ones summed."""
-    vector = KILO.to_vector(poke_surface(KILO, [(5, 0.1), (5, 0.05), (600, -0.2)]))
+    vector = KILO.to_vector(poke_surface(KILO, "5,0.1;5,0.05;600,-0.2"))
     assert vector[5] == pytest.approx(0.15) and vector[600] == pytest.approx(-0.2)
     assert np.count_nonzero(vector) == 2
     with pytest.raises(ValueError, match="actuator 648 is not 0 to 647"):
-        poke_surface(KILO, [(648, 0.1)])
+        poke_surface(KILO, "648,0.1")
 
 
 def test_zernike_surface_sums_the_basis(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each Noll index picks its basis term, scaled by its amplitude."""
     basis = np.arange(5 * 28 * 28, dtype=np.float64).reshape(5, 28, 28)
     monkeypatch.setattr(bmc_dm, "zernike_basis", lambda _map, max_noll: basis[:max_noll])
-    surface = zernike_surface(KILO, [(2, 0.5), (5, -1.0)])
+    surface = zernike_surface(KILO, "2,0.5;5,-1.0")
     np.testing.assert_allclose(surface, 0.5 * basis[1] - basis[4])
     with pytest.raises(ValueError, match="Noll indices start at 1"):
-        zernike_surface(KILO, [(0, 0.1)])
+        zernike_surface(KILO, "0,0.1")
 
 
 def test_zernike_without_poppy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,7 +123,7 @@ def test_zernike_without_poppy(monkeypatch: pytest.MonkeyPatch) -> None:
         raise ModuleNotFoundError("No module named 'poppy'")
     monkeypatch.setattr(bmc_dm, "zernike_basis", missing)
     with pytest.raises(RuntimeError, match="--extra zernike"):
-        zernike_surface(KILO, [(4, 0.1)])
+        zernike_surface(KILO, "4,0.1")
 
 
 def test_pattern_surface_scales_the_driver_pattern() -> None:

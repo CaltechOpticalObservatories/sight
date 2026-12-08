@@ -67,20 +67,6 @@ class CardStatus:
         return ", ".join(bits) or "clear"
 
 
-@dataclass(frozen=True)
-class CardReader:
-    """How the daemon reads the card: which bmc_ltest, which board, and when."""
-
-    ltest: Path
-    board: int
-    timeout_s: float
-    while_connected: bool
-
-    def read(self) -> CardStatus:
-        """Run bmc_ltest -b board -i once and decode it (see read)."""
-        return read(self.ltest, self.board, self.timeout_s)
-
-
 def parse(text: str) -> CardStatus:
     """Decode bmc_ltest -i output and list what is wrong with it."""
     values = {name: match.group(1).strip() for name, pattern in _LINES.items()
