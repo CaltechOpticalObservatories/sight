@@ -187,6 +187,21 @@ def test_wrong_camera_stays_disconnected(make_daemon: Callable[[dict[str, Any]],
     assert not daemon.camera.is_connected()
 
 
+def test_refused_readout_setup_leaves_the_camera_safe(
+        make_daemon: Callable[[dict[str, Any]], Any], nuvu_config: dict[str, Any],
+        fake_camera: FakeCamera) -> None:
+    """A camera that refuses the sequencer upload stays disconnected, stopped and shut."""
+    fake_camera.make_unsafe()
+    fake_camera.refused.add("ssva")
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    assert not daemon.camera.is_connected()
+    assert fake_camera.em_raw == 0
+    assert fake_camera.shutter == SHUTTER_CLOSE
+    assert not fake_camera.acquiring
+    assert fake_camera.closed
+
+
 def test_safe_trigger(started: Started, fake_camera: FakeCamera) -> None:
     """safe zeroes the raw EM gain, closes the shutter and stops the readout."""
     _, kws = started

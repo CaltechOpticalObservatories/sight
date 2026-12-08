@@ -28,7 +28,17 @@ class FakeCamera(SimulatedCamera):
         if self.powered and command.split()[0] not in self.refused:
             super().write(command)
             return
-        self.sent.append(command)
+        self._ignore(command)
+
+    def write_bytes(self, data: bytes) -> None:
+        """Take a sequencer upload; refused as its command name (ssva), nothing if off."""
+        if self.powered and data.split(maxsplit=1)[0].decode() not in self.refused:
+            super().write_bytes(data)
+            return
+        self._ignore(repr(data))
+
+    def _ignore(self, record: str) -> None:
+        self.sent.append(record)
         if self.powered:
             self.pending += encode_reply([], ok=False)
 

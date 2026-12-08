@@ -48,7 +48,7 @@ At a glance
    * - Control
      - ``libby show|modify|waitfor sgwfs.nuvu.<keyword>``; ``sight start|stop|status|logs sgwfs_nuvu``
    * - Readout mode
-     - 1 (EM, 10 MHz), loaded on every connect, then the SDK's two sequencer writes (128x134 at 1.907712 ms, 524.2 Hz)
+     - 1 (EM, 10 MHz), loaded on every connect, then the SDK's two binary sequencer uploads, read back with ``dsv`` (128x134 at 1.907712 ms, 524.2 Hz)
    * - Safe shutdown temperature
      - -60 °C (calibrated EM gain works from -80 to -30 °C)
 
