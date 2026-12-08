@@ -45,11 +45,25 @@ from bmc_dm import (
     read_shape,
 )
 from dm_card import LTEST, LTEST_TIMEOUT_S, CardReader, CardStatus
-from dm_commands import parse_terms, pattern_surface, poke_surface, zernike_surface
-from dm_motion import Checked, MotionLimits, check, max_neighbor_step, ramp, record
-from dm_routines import Outcome, Routine, RoutineRunner
-from dm_routines import build as build_routine
-from dm_shapes import ShapeStore
+from dm_motion import (
+    Checked,
+    MotionLimits,
+    Outcome,
+    Routine,
+    RoutineRunner,
+    check,
+    max_neighbor_step,
+    ramp,
+    record,
+)
+from dm_shapes import (
+    ShapeStore,
+    build_routine,
+    parse_terms,
+    pattern_surface,
+    poke_surface,
+    zernike_surface,
+)
 from libby.keyword import Field
 
 from sight.driverdaemon import SightDriverDaemon

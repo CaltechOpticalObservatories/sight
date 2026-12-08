@@ -1,15 +1,31 @@
-"""Tests for the DM daemon's guard, ramp and command history."""
+"""Tests for how the DM daemon moves the mirror: guard, ramp, history and routine runner."""
 import json
+import logging
+import threading
 from pathlib import Path
 
+import bmc_dm
 import numpy as np
 import pytest
 from bmc_dm import ActuatorMap, FloatArray
-from dm_motion import Checked, MotionLimits, check, max_neighbor_step, ramp, record
+from dm_motion import (
+    Checked,
+    Ending,
+    MotionLimits,
+    Outcome,
+    Routine,
+    RoutineRunner,
+    check,
+    max_neighbor_step,
+    ramp,
+    record,
+)
+from keyword_client import wait_for
 
 KILO = ActuatorMap.circular(28)
 LIMITS = MotionLimits(max_neighbor_step=0.15, ramp_step=0.05, dwell_s=0.0)
 SOFT_LIMITS = (0.0, 0.98)
+LOGGER = logging.getLogger("test_dm_motion")
 
 
 def _poke(value: float) -> FloatArray:
@@ -89,3 +105,64 @@ def test_a_change_of_exactly_one_step_is_one_step() -> None:
     """Rounding never splits a change of max_step into two steps."""
     start = np.full(648, 0.5609646532141161 - 0.05)
     assert len(ramp(start, start + 0.05, 0.05)) == 1
+
+
+def _routine(steps: int, hold_s: float = 0.0) -> Routine:
+    return Routine("test", tuple(np.full(648, 0.01 * k) for k in range(steps)), hold_s,
+                   np.zeros(648), "routine test")
+
+
+class Recorder:
+    """Collect the steps a runner sends and how it finished."""
+
+    def __init__(self, fail_at: int | None = None) -> None:
+        self.sent: list[FloatArray] = []
+        self.outcomes: list[Outcome] = []
+        self.fail_at = fail_at
+        self.first_step = threading.Event()
+
+    def step(self, vector: FloatArray) -> None:
+        """Record a step, failing on the chosen one."""
+        if len(self.sent) == self.fail_at:
+            raise bmc_dm.DMError("send failed")
+        self.sent.append(vector)
+        self.first_step.set()
+
+    def finish(self, _routine: Routine, outcome: Outcome) -> None:
+        """Record how the routine ended."""
+        self.outcomes.append(outcome)
+
+
+def test_runner_sends_every_step_then_finishes() -> None:
+    """A routine left alone sends every step, ends done and goes back to the bias."""
+    runner, recorder = RoutineRunner(LOGGER), Recorder()
+    runner.start(_routine(4), recorder.step, recorder.finish)
+    wait_for(lambda: not runner.running, "the routine to end")
+    assert len(recorder.sent) == 4
+    assert recorder.outcomes == [Outcome(Ending.DONE)]
+    assert runner.status == "done test"
+
+
+def test_runner_stops_between_steps() -> None:
+    """stop waits for the routine and passes why and where the mirror should go."""
+    runner, recorder = RoutineRunner(LOGGER), Recorder()
+    runner.start(_routine(100, hold_s=10.0), recorder.step, recorder.finish)
+    assert recorder.first_step.wait(5.0)
+    with pytest.raises(RuntimeError, match="a routine is running"):
+        runner.start(_routine(1), recorder.step, recorder.finish)
+    runner.stop("routinestop", return_to_bias=True)
+    assert not runner.running and len(recorder.sent) == 1
+    assert recorder.outcomes == [Outcome(Ending.STOPPED, "by routinestop", True)]
+    assert runner.status == "stopped test by routinestop"
+    runner.stop("again", return_to_bias=False)
+    assert len(recorder.outcomes) == 1
+
+
+def test_runner_reports_a_failed_step() -> None:
+    """A step the SDK refuses ends the routine as failed, without going back to the bias."""
+    runner, recorder = RoutineRunner(LOGGER), Recorder(fail_at=2)
+    runner.start(_routine(5), recorder.step, recorder.finish)
+    wait_for(lambda: not runner.running, "the routine to end")
+    assert len(recorder.sent) == 2
+    assert recorder.outcomes == [Outcome(Ending.FAILED, "send failed", return_to_bias=False)]
+    assert runner.status == "failed test: send failed"
