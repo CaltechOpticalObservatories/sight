@@ -7,12 +7,13 @@ temperatures, readout and gain settings, its connection and a safe state; on sto
 camera goes to the safe state and is closed. It never warms the detector by itself: the
 warmup keyword does, and warmupstatus says when the camera may be powered off.
 
-The SDK runs in serial-only mode: it controls the camera, and the C frame grabber (edttake)
-takes the images from the EDT board into the ImageStreamIO frame stream (nuvu_frame). No
-Python writes to the stream. The daemon starts and stops the grabber, restarts it around the
-settings the camera refuses during an acquisition or that change the frame size, reports the
-stream, and removes it when asked or when the grabber dies. Exposure, waiting time, EM gain
-and shutter change while streaming.
+The driver (nuvu_serial) controls the camera over the Camera Link serial line, without the
+Nuvu SDK, and the C frame grabber (edttake) takes the images from the EDT board into the
+ImageStreamIO frame stream (nuvu_frame). No Python writes to the stream. Every connect first
+loads the EDT config into the board (initcam). The daemon starts and stops the grabber,
+restarts it around the settings the camera refuses during an acquisition, reports the stream,
+and removes it when asked or when the grabber dies. Exposure, waiting time, EM gain and
+shutter change while streaming.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
@@ -29,40 +30,44 @@ from contextlib import contextmanager
 from enum import IntEnum, StrEnum
 from typing import Any, Final
 
-# libnuvu must load before numpy, whose libstdc++ breaks it, so nuvu is imported first.
-# This script shares the driver package's name, which pylint takes for a self-import
-from nuvu import (  # pylint: disable=import-self,no-name-in-module
-    NuvuCamera,
+from nuvu_grabber import Grabber, GrabberSettings, grabber_shape
+from nuvu_serial import (
+    FRAME_BUFFER_BYTES_LINES,
+    FRAME_DATA_REGION,
+    ChannelLock,
+    NuvuSerialCamera,
     ShutterMode,
     Temperature,
     TriggerMode,
-    VersionType,
 )
-
-# isort: split
-from nuvu_grabber import (
-    Grabber,
-    GrabberSettings,
-    Shape,
-    check_pixel_depth,
-    edt_port,
-    grabber_shape,
-)
+from nuvu_serial.camera import EM_GAIN_MINIMUM
+from nuvu_serial.serial_line import LOCK_DIRECTORY
 
 from sight.driverdaemon import SightDriverDaemon
 
-# Opening the camera and loading readout mode 1 took about 17 s on hardware
+# initcam, then readout mode 1: 5 s, 15 s on the first load after power-up
 CONNECT_TIMEOUT_S: Final = 60.0
 # Coldest target for the air-cooled HNü 128 (certificate: -60 C on air, -65 C on liquid);
 # limits.min_target_temp in the config overrides it
 MIN_TARGET_TEMP_C: Final = -60.0
+# Below this the detector must not warm up on its own, so the camera is powered off only above
+# it (HNü manual)
+SAFE_SHUTDOWN_TEMP_C: Final = -60.0
 VALUE_SEPARATOR: Final = ","
 LIST_SEPARATOR: Final = ";"
 WARMUP_POLL_S: Final = 2.0
-# Warming from -85 C (liquid cooling) to -60 C takes minutes; half an hour means the SDK is not
-# warming the detector
+# Warming from -85 C (liquid cooling) to -60 C takes minutes; half an hour means the camera is
+# not warming the detector
 WARMUP_TIMEOUT_S: Final = 1800.0
 SECONDS_PER_MINUTE: Final = 60
+FRAME_SHAPE: Final = grabber_shape(FRAME_BUFFER_BYTES_LINES)
+NUMBER: Final = (int, float)
+# The hardware section: NuvuSerialCamera's keyword arguments a config may set
+HARDWARE_KEYS: Final[Mapping[str, type | tuple[type, ...]]] = {
+    "expected_serial": str, "board": int, "channel": int, "readout_mode": int,
+    "timeout_s": NUMBER, "em_gain_limit": int, "em_gain_requires_cold": bool,
+    "em_gain_max_ccd_temp": NUMBER, "warmup_target_temp": NUMBER,
+}
 
 
 def _started[Part](part: Part | None, what: str) -> Part:
@@ -103,30 +108,26 @@ def _number(value: Any, where: str) -> float:
     return float(value)
 
 
-def _parse_pair(text: str) -> tuple[int, int]:
-    """Parse an 'x,y' keyword value into two integers."""
-    parts = text.split(VALUE_SEPARATOR)
-    if len(parts) != 2:
-        raise ValueError(f"expected 'x,y', got {text!r}")
-    try:
-        return int(parts[0]), int(parts[1])
-    except ValueError as error:
-        raise ValueError(f"expected two integers as 'x,y', got {text!r}") from error
+def _camera_settings(section: Any) -> dict[str, Any]:
+    """Return the hardware section as NuvuSerialCamera keyword arguments.
+
+    :raises TypeError: if it is not a mapping or a value has the wrong type
+    :raises ValueError: on an unknown key
+    """
+    if not isinstance(section, Mapping):
+        raise TypeError("hardware must be a mapping of camera settings")
+    for key, value in section.items():
+        if (kind := HARDWARE_KEYS.get(key)) is None:
+            raise ValueError(f"unknown key hardware.{key}")
+        # bool is an int, so only a bool setting takes one
+        if isinstance(value, bool) is not (kind is bool) or not isinstance(value, kind):
+            raise TypeError(f"hardware.{key} has the wrong type: {value!r}")
+    return dict(section)
 
 
-def _check_pair(text: str) -> str | None:
-    """Return why text is not an 'x,y' pair of positive integers, or None."""
-    try:
-        pair = _parse_pair(text)
-    except ValueError as error:
-        return str(error)
-    return None if min(pair) >= 1 else f"binning must be at least 1, got {text!r}"
-
-
-def _choice_check(enum_cls: type[IntEnum], excluded: tuple[IntEnum, ...] = ()
-                  ) -> Callable[[str], str | None]:
-    """Return a validator accepting the lowercase names of enum_cls, except excluded."""
-    names = [member.name.lower() for member in enum_cls if member not in excluded]
+def _choice_check(enum_cls: type[IntEnum]) -> Callable[[str], str | None]:
+    """Return a validator accepting the lowercase names of enum_cls."""
+    names = [member.name.lower() for member in enum_cls]
 
     def check(value: str) -> str | None:
         return None if value.lower() in names else f"expected one of {', '.join(names)}"
@@ -148,14 +149,13 @@ class WarmupState(StrEnum):
 
 
 class Warmup:
-    """Starts the SDK's warm-up and watches the CCD until it is safe to power off.
+    """Sets a warm target and watches the CCD until it is safe to power off.
 
-    Below -60 C the detector must not warm up on its own, so the camera is powered off only
-    once the CCD is at or above its safe shutdown temperature. Warming takes minutes, longer
-    than a keyword reply may take, hence the thread.
+    The camera is powered off only once the CCD is at or above SAFE_SHUTDOWN_TEMP_C. Warming
+    takes minutes, longer than a keyword reply may take, hence the thread.
     """
 
-    def __init__(self, camera: NuvuCamera, logger: logging.Logger) -> None:
+    def __init__(self, camera: NuvuSerialCamera, logger: logging.Logger) -> None:
         self._camera = camera
         self._logger = logger
         # One attribute, so the handler thread never sees a state with another's detail
@@ -175,11 +175,11 @@ class Warmup:
         return self._report[0] is WarmupState.WARMING
 
     def start(self) -> None:
-        """Ask the SDK to warm the detector and start watching the CCD."""
+        """Make the camera safe, set the warm target and start watching the CCD."""
         if self.warming:
             return
         self.reset()
-        _confirm(self._camera.prepare_shutdown(blocking=False), "start warming up")
+        _confirm(self._camera.prepare_shutdown(), "start warming up")
         self._logger.info("Warming the detector for power-off")
         self._report = (WarmupState.WARMING, "started")
         self._thread = threading.Thread(target=self._watch, name="nuvu-warmup", daemon=True)
@@ -220,13 +220,12 @@ class Warmup:
 
     def _safe_now(self) -> bool:
         ccd = self._camera.get_temperature(Temperature.CCD)
-        safe = self._camera.get_safe_shutdown_temperature()
         # An unknown temperature is never taken as safe
-        if ccd is None or safe is None:
-            self._report = (WarmupState.WARMING, "CCD or safe shutdown temperature unavailable")
+        if ccd is None:
+            self._report = (WarmupState.WARMING, "CCD temperature unavailable")
             return False
-        temperatures = f"CCD {ccd:.1f} C, safe from {safe:.1f} C"
-        if ccd >= safe:
+        temperatures = f"CCD {ccd:.1f} C, safe from {SAFE_SHUTDOWN_TEMP_C:.1f} C"
+        if ccd >= SAFE_SHUTDOWN_TEMP_C:
             self._report = (WarmupState.READY, temperatures)
             return True
         self._report = (WarmupState.WARMING, temperatures)
@@ -239,7 +238,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
     def __init__(self) -> None:
         super().__init__()
         # Built in on_start, once libby has loaded the config
-        self._camera: NuvuCamera | None = None
+        self._camera: NuvuSerialCamera | None = None
         self._grabber: Grabber | None = None
         self._warmup: Warmup | None = None
         self._min_target_temp = MIN_TARGET_TEMP_C
@@ -247,7 +246,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._configured_cold_guard = True
 
     @property
-    def camera(self) -> NuvuCamera:
+    def camera(self) -> NuvuSerialCamera:
         """The camera driver, built from the hardware section of the config."""
         return _started(self._camera, "camera")
 
@@ -267,13 +266,11 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         A bad hardware section stops the daemon; a camera that is off or missing does not,
         so its keywords stay available and isconnected can retry.
         """
-        settings = self.get_config("hardware") or {}
-        if not isinstance(settings, Mapping):
-            raise TypeError("hardware must be a mapping of camera and em_gain settings")
+        settings = _camera_settings(self.get_config("hardware") or {})
         # A child of the daemon's logger inherits libby's handler, so the driver logs into
         # the daemon's log instead of opening a log file of its own
-        self._camera = NuvuCamera.from_settings(settings, logfile=f"{self.logger.name}.driver",
-                                                source=f"{self.peer_id} hardware")
+        self._camera = NuvuSerialCamera(logfile=f"{self.logger.name}.driver",
+                                        lock_directory=LOCK_DIRECTORY, **settings)
         # SightDriverDaemon expects the driver in controller, set once config is loaded
         self.controller = self._camera  # pylint: disable=attribute-defined-outside-init
         self._configured_cold_guard = self._camera.em_gain_requires_cold
@@ -339,7 +336,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                                                  "its detector type"),
                         description="Detector type.")
         registry.string("firmware",
-                        getter=lambda: _required(self.camera.get_version(VersionType.FIRMWARE),
+                        getter=lambda: _required(self.camera.get_firmware_version(),
                                                  "its firmware version"),
                         description="Camera firmware version.")
 
@@ -364,8 +361,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                        units="C",
                        description="Coldest target temperature targettemp accepts.")
         registry.float("safeshutdowntemp",
-                       getter=lambda: _required(self.camera.get_safe_shutdown_temperature(),
-                                                "a safe shutdown temperature"),
+                       getter=lambda: SAFE_SHUTDOWN_TEMP_C,
                        units="C",
                        description="Detector temperature above which the camera may be "
                                    "powered off.")
@@ -391,8 +387,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                      getter=self._readout_mode,
                      setter=lambda mode: self._apply(self.camera.set_readout_mode, mode,
                                                        action=f"select readout mode {mode}"),
-                     description="Readout mode number, see readoutmodes. Selecting one resets "
-                                 "EM gain, analog gain and offset, binning and ROI, and restarts "
+                     description="Readout mode number, see readoutmodes. Selecting one takes "
+                                 "5 s and resets EM gain, analog gain and offset. Restarts "
                                  "streaming.")
         registry.string("readoutmodes",
                         getter=self._readout_modes,
@@ -420,45 +416,34 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                        description="Waiting time between frames.")
         registry.string("triggermode",
                         getter=self._trigger_mode,
-                        setter=lambda mode: self._apply(self.camera.set_trigger_mode, mode,
+                        setter=lambda mode: self._apply(self.camera.set_trigger_mode,
+                                                          TriggerMode[mode.upper()],
                                                           action=f"select trigger mode {mode}"),
                         validator=_choice_check(TriggerMode),
                         description="Trigger mode: internal, or an external or continuous "
                                     "mode by edge, e.g. ext_low_high. Restarts streaming.")
         registry.string("shutter",
                         getter=self._shutter_mode,
-                        setter=lambda mode: _confirm(self.camera.set_shutter_mode(mode),
-                                                     f"set the shutter to {mode}"),
-                        validator=_choice_check(ShutterMode, excluded=(ShutterMode.NOT_SET,)),
+                        setter=lambda mode: _confirm(
+                            self.camera.set_shutter_mode(ShutterMode[mode.upper()]),
+                            f"set the shutter to {mode}"),
+                        validator=_choice_check(ShutterMode),
                         description="Shutter mode: open, close or auto.")
-        registry.string("binning",
-                        getter=self._binning,
-                        setter=lambda text: self._apply(
-                            self.camera.set_binning, *_parse_pair(text),
-                            action=f"set binning {text}"),
-                        validator=_check_pair,
-                        description="On-chip binning as 'x,y'. Restarts streaming.")
-
-    def _binning(self) -> str:
-        binning = _required(self.camera.get_binning(), "its binning")
-        return VALUE_SEPARATOR.join(str(value) for value in binning)
 
     def _readout_mode(self) -> int:
-        mode = _required(self.camera.get_readout_mode(), "its readout mode")
-        return int(mode["mode"])
+        return _required(self.camera.get_readout_mode(), "its readout mode")
 
     def _trigger_mode(self) -> str:
-        mode, _images_per_trigger = _required(self.camera.get_trigger_mode(), "its trigger mode")
-        return mode.lower()
+        return _required(self.camera.get_trigger_mode(), "its trigger mode").name.lower()
 
     def _shutter_mode(self) -> str:
-        return _required(self.camera.get_shutter_mode(), "its shutter mode").lower()
+        return _required(self.camera.get_shutter_mode(), "its shutter mode").name.lower()
 
     def _readout_modes(self) -> str:
         modes = self.camera.get_readout_modes()
         if not modes:
             raise RuntimeError("camera did not report its readout modes; see the daemon log")
-        return LIST_SEPARATOR.join(f"{mode['mode']}={mode['ampli_name']}" for mode in modes)
+        return LIST_SEPARATOR.join(f"{number}={name}" for number, name in modes.items())
 
     def _register_gain_keywords(self) -> None:
         registry = self.keyword_registry
@@ -510,17 +495,12 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                          description="Stop streaming and remove the frame stream and its "
                                      "semaphores; the next start creates a fresh stream.")
 
-    def _grabber_shape(self) -> Shape:
-        return grabber_shape(_required(self.camera.get_frame_grabber_buffer_size(),
-                                       "its grabber buffer size"))
-
-    def _image_region(self) -> str:
-        region = _required(self.camera.get_frame_grabber_data_region(),
-                           "where the image sits in its grabber buffer")
-        return VALUE_SEPARATOR.join(str(value) for value in region)
+    @staticmethod
+    def _image_region() -> str:
+        return VALUE_SEPARATOR.join(str(value) for value in FRAME_DATA_REGION)
 
     def _stream_status(self) -> str:
-        return self.grabber.status(self._grabber_shape() if self._connected() else None)
+        return self.grabber.status(FRAME_SHAPE if self._connected() else None)
 
     def _cleanup_stream(self) -> None:
         if self.grabber.running:
@@ -542,10 +522,6 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         registry.bool("isacquiring",
                       getter=lambda: _required(self.camera.is_acquiring(), "whether it acquires"),
                       description="Camera acquisition in progress.")
-        registry.float("framerate",
-                       getter=lambda: _required(self.camera.get_framerate(), "its frame rate"),
-                       units="Hz",
-                       description="Frame rate the camera measures; 0 when not acquiring.")
         registry.float("nominalframerate",
                        getter=lambda: _required(self.camera.get_framerate_nominal(),
                                                 "its nominal frame rate"),
@@ -566,13 +542,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         _confirm(self._connected(), "stream: the daemon is not connected to it")
         self._refuse_while_warming("stream")
         camera = self.camera
-        if camera.is_serial_only() is not True:
-            raise RuntimeError("camera is not in serial-only mode, so the SDK would take the "
-                               "grabber's frames; reconnect, see the daemon log")
-        port = edt_port(camera.unit, camera.channel)
-        check_pixel_depth(_required(camera.get_readout_pixel_depth(), "its pixel depth"))
         _confirm(self._stop_acquisition(), "stop its earlier acquisition")
-        self.grabber.start(self._grabber_shape(), port)
+        self.grabber.start(FRAME_SHAPE, (camera.board, camera.channel))
         if not camera.start():
             self._stop_grabber_quietly()
             raise RuntimeError("camera did not start acquiring; see the daemon log")
@@ -621,9 +592,9 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         registry = self.keyword_registry
         registry.trigger("warmup",
                          action=self._start_warmup,
-                         description="Stop streaming and have the camera warm the detector to its "
-                                     "safe shutdown temperature. Takes minutes: power off only "
-                                     "once warmupstatus says ready.")
+                         description="Stop streaming, make the camera safe and set a warm "
+                                     "target. Takes minutes: power off only once warmupstatus "
+                                     "says ready.")
         registry.string("warmupstatus",
                         getter=lambda: self.warmup.status,
                         description="Warm-up: 'idle', 'warming: <temperatures>', 'ready to "
@@ -648,16 +619,20 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         _confirm(self._connected(), "connect")
 
     def _connect(self) -> None:
-        # Opening the camera sets its target to -60 C, so it cools again
+        # A new session watches no earlier warm-up
         self.warmup.reset()
         # Guards changed by keyword last only until the next connect
         self.camera.em_gain_requires_cold = self._configured_cold_guard
+        port = (self.camera.board, self.camera.channel)
+        try:
+            # The lock keeps initcam off a channel another program is using
+            with ChannelLock(*port, LOCK_DIRECTORY):
+                self.grabber.set_up_board(port)
+        except (OSError, RuntimeError) as error:
+            self.logger.error("Camera not connected: %s", error)
+            return
         # The driver logs the camera it connected to
         self.camera.connect()
-        # Leave the images to the grabber; without this the SDK would take them itself
-        if self._connected() and not self.camera.set_serial_only():
-            self.logger.error("Camera not in serial-only mode; streaming is refused until a "
-                              "reconnect sets it")
 
     def _safe(self) -> None:
         # Refuse rather than report success: a camera the daemon cannot reach may be unsafe
@@ -693,16 +668,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         return True
 
     def _em_gain_to_minimum(self) -> bool:
-        camera = self.camera
-        # The SDK refuses calibrated gain outside its temperature range, so there is
-        # nothing to set; the bring-up harness does the same
-        if not camera.is_em_gain_available():
-            return True
-        gain_range = camera.get_em_gain_range()
-        if gain_range is None:
-            return False
-        minimum = gain_range[0]
-        return camera.get_em_gain() == minimum or camera.set_em_gain(minimum)
+        # The driver zeroes the raw gain register, which the camera takes warm or cold
+        return self.camera.set_em_gain(EM_GAIN_MINIMUM)
 
     def _stop_acquisition(self) -> bool:
         # An unknown state (None) counts as acquiring

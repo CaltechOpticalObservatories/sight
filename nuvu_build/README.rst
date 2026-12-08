@@ -2,24 +2,27 @@
 Nuvu HNü 128: SDK Build on the SIGHT RTC
 =========================================
 
-:Status: Built; Phases 0 to 2 passed through the daemon (2026-12-04); streaming (Phase 2b)
-   blocked until the SDK no longer holds the grabber channel; Phase 5 waits for confirmed
-   camera cooling
+:Status: Built; Phases 0 to 2 passed through the SDK daemon (2026-12-04); the daemon now
+   controls the camera over Camera Link serial without the SDK, and streaming (Phase 2b) is
+   next; Phase 5 waits for confirmed camera cooling
 :Prerequisite: :doc:`software_build` through :ref:`section-edt` complete and verified
 :Hardware: Nuvu HNü 128 EMCCD camera, SN06283454, CCD60 128x128
 :Interface: EDT VisionLink F1 framegrabber, unit 0, Camera Link channel 0
 :SDK: Nuvu SDK 4.12.0, Ubuntu 22.04 build (``NuPixel``), installed by hand
-:Driver: ``nuvu`` (``github.com/COO-Utilities/nuvu``), the sight submodule ``src/sight/driver/nuvu``
+:Driver: ``nuvu_serial`` (daemon) and ``nuvu`` (SDK, ``status.py``), from ``github.com/COO-Utilities/nuvu``, the sight submodule ``src/sight/driver/nuvu``
 :Daemon: ``sgwfs/nuvu`` (instance ``sgwfs_nuvu``), the way the camera is run and tested
 :Reference build: 2026-11-03, ``hesperus``, kernel ``7.0.0-38-realtime``
 :Testing: :doc:`nuvu_testing` (``nuvu_build/testing.rst``)
 
 The Nuvu HNü 128 is read out through the EDT VisionLink F1 that
-:ref:`section-edt` installs. Nuvu's SDK (``libnuvu``) drives it through an EDT
-plugin, and the Python driver (the ``nuvu`` package) wraps the SDK. Nuvu's
-installer supports only Ubuntu 20.04 and 22.04, and its EDT step would replace
-the patched EDT driver, so every step here is done by hand. Follow the sections
-in order.
+:ref:`section-edt` installs. The daemon controls the camera with the driver's
+``nuvu_serial`` package, which sends the camera's commands over the Camera Link
+serial line through libpdv, while ``hwacq-edttake`` takes the frames. Nuvu's SDK
+(``libnuvu``, wrapped by the ``nuvu`` package) stays installed for ``status.py``
+and NuPixel; the daemon does not load it, because the SDK's EDT plugin holds the
+channel's DMA buffers that edttake needs (round 1, 2026-12-04). Nuvu's installer
+supports only Ubuntu 20.04 and 22.04, and its EDT step would replace the patched
+EDT driver, so every step here is done by hand. Follow the sections in order.
 
 .. contents::
    :depth: 1
@@ -32,11 +35,13 @@ in order.
 
 Each layer depends on the one below it::
 
-     Daemon          |  sgwfs/nuvu: libby keywords; starts and stops the frame grabber
+     Daemon          |  sgwfs/nuvu: libby keywords; initcam with edt/nuvu_hnu128.cfg on
+                     |  every connect; starts and stops the frame grabber
      Frame grabber   |  hwacq-edttake: EDT frames to the nuvu_frame stream (sole writer)
-     Python driver   |  nuvu package in /opt/sight/venv (imports libnuvu before numpy);
-                     |  the SDK in serial-only mode, so it controls but never grabs
-     Nuvu SDK        |  /opt/NuvuCameras: libnuvu 4.12.0, EDT plugin nc_grab_edt 3.2.0
+     Python driver   |  nuvu_serial in /opt/sight/venv: camera commands over the Camera
+                     |  Link serial line (libpdv), no SDK
+     Nuvu SDK        |  /opt/NuvuCameras: libnuvu 4.12.0, EDT plugin nc_grab_edt 3.2.0;
+                     |  only status.py (nuvu package) and NuPixel use it
      EDT driver      |  EDT PDV 6.2.1, kernel module patched for PREEMPT_RT
      Kernel          |  7.0.0-38-realtime, held
 
@@ -53,9 +58,13 @@ This folder (``nuvu_build/`` in the sight repository) is deployed to
      - EDT kernel module patch for the real-time kernel (section 2)
    * - ``install_nuvu_sdk.sh``, ``uninstall_nuvu_sdk.sh``
      - Install the SDK into ``/opt/NuvuCameras``, and remove it again (section 3)
+   * - ``edt/nuvu_hnu128.cfg``
+     - EDT config the daemon loads with ``initcam`` on every connect: Nuvu's ``nc_16cl.cfg``
+       directives (serial terminator LF CR, 115200 baud, 1 tap 16-bit) at the camera's
+       128x134 readout
    * - ``run.sh``, ``scripts/status.py``
-     - Read-only camera check with the sight environment, for installation checks while
-       the daemon is stopped (section 7)
+     - Read-only camera check through the SDK, with the sight environment, for installation
+       checks; refuses while the daemon holds the channel lock (section 7)
    * - ``tools/``
      - EDT-level test programs: C sources and the stress script (section 5)
    * - ``testing.rst``
@@ -64,8 +73,8 @@ This folder (``nuvu_build/`` in the sight repository) is deployed to
      - Running Nuvu's NuPixel GUI over ``ssh -X``
 
 Not in the repository: the SDK tarball (vendor file), the compiled tools, the frame grabber
-(section 5) and the ``logs/`` that ``run.sh`` creates. ``status.py`` is tested with the daemon, on a fake SDK,
-in ``tests/sgwfs``.
+(section 5) and the ``logs/`` that ``run.sh`` creates. ``status.py`` is tested on a fake SDK, and the
+daemon on the driver's simulated camera, in ``tests/sgwfs``.
 
 .. warning::
    Light combined with EM gain can permanently damage the detector, and the
@@ -409,7 +418,6 @@ powered steps.
 
 .. code-block:: bash
 
-   sight stop sgwfs_nuvu                       # the daemon has the SDK loaded
    sudo ~/nuvu_build/uninstall_nuvu_sdk.sh    # refuses while a process has the SDK loaded
 
 This removes ``/opt/NuvuCameras``, ``/etc/ld.so.conf.d/nuvu.conf`` and the
