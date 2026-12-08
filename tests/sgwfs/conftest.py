@@ -1,10 +1,11 @@
-"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to a fake SDK and a fake edttake.
+"""Fixtures for the sgwfs daemons: the Nuvu daemon wired to a fake camera and a fake edttake.
 
 Streams go to a temporary MILK_SHM_DIR. The stream tests use libImageStreamIO at
 IMAGESTREAMIO_LIBRARY or the MILK install path, and skip where it is not installed (CI).
 """
 # pylint: disable=redefined-outer-name
 import ctypes
+import functools
 import importlib.machinery
 import importlib.util
 import os
@@ -16,15 +17,13 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from fake_camera import FRAME_SHAPE, FakeCamera
 from fake_edttake import LIBRARY_ENV as FAKE_LIBRARY_ENV
 from fake_edttake import LOG_ENV, SHAPE_ENV, shape_text
-from fake_sdk import FRAME_SHAPE, FakeSdk
+from image_stream import DEFAULT_LIBRARY, load_library
 from keyword_client import Started, keywords
 from libby.keyword_registry import KeywordRegistry
-from nuvu import nuvu_camera  # pylint: disable=no-name-in-module
-
-# isort: split
-from image_stream import DEFAULT_LIBRARY, load_library
+from nuvu_serial import NuvuSerialCamera
 
 TEST_DIR = pathlib.Path(__file__).resolve().parent
 DAEMON_DIR = TEST_DIR.parents[1] / "daemons" / "sgwfs"
@@ -62,7 +61,7 @@ def milk_library(milk_library_path: str) -> ctypes.CDLL:
 
 def load_daemon_script(name: str) -> ModuleType:
     """Import an extensionless daemon script from daemons/sgwfs."""
-    # The script shares its name with the driver package it imports, so load it under another
+    # The script shares its name with the SDK driver package, so load it under another
     module_name = f"{name}_daemon"
     loader = importlib.machinery.SourceFileLoader(module_name, str(DAEMON_DIR / name))
     spec = importlib.util.spec_from_loader(module_name, loader)
@@ -73,10 +72,16 @@ def load_daemon_script(name: str) -> ModuleType:
 
 
 @pytest.fixture
-def fake_sdk(monkeypatch: pytest.MonkeyPatch) -> FakeSdk:
-    """A powered, warm camera behind a fake libnuvu that every driver instance loads."""
-    fake = FakeSdk()
-    monkeypatch.setattr(nuvu_camera, "load_library", lambda _path: fake)
+def fake_camera(nuvu_daemon: ModuleType, tmp_path: pathlib.Path,
+                monkeypatch: pytest.MonkeyPatch) -> FakeCamera:
+    """A powered, warm, idle camera on the serial line of every driver the daemon builds.
+
+    The channel lock goes to a temporary directory.
+    """
+    fake = FakeCamera()
+    monkeypatch.setattr(nuvu_daemon, "LOCK_DIRECTORY", tmp_path)
+    monkeypatch.setattr(nuvu_daemon, "NuvuSerialCamera", functools.partial(
+        NuvuSerialCamera, port_factory=lambda _board, _channel: fake))
     return fake
 
 
@@ -112,8 +117,10 @@ def nuvu_config(milk_library_path: str, fake_edttake: pathlib.Path,
         "peer_id": "nuvu",
         "group_id": "sgwfs",
         "hardware": {
-            "camera": {"serial_number": "SN06283454", "unit": 0, "channel": 0},
-            "em_gain": {"limit": 1000, "requires_cold": True, "max_ccd_temp": -30.0},
+            "expected_serial": "SN06283454", "board": 0, "channel": 0,
+            "em_gain_limit": 1000, "em_gain_requires_cold": True, "em_gain_max_ccd_temp": -30.0,
+            # A camera that is off fails to connect after this, so keep it short
+            "timeout_s": 0.2,
         },
         "grabber": {"executable": str(fake_edttake), "library": milk_library_path,
                     "stream": f"t{abs(hash(request.node.name)) % 10**9}"},
@@ -128,11 +135,11 @@ def nuvu_daemon() -> ModuleType:
 
 @pytest.fixture
 def make_daemon(nuvu_daemon: ModuleType,
-                fake_sdk: FakeSdk  # pylint: disable=unused-argument
+                fake_camera: FakeCamera  # pylint: disable=unused-argument
                 ) -> Callable[[dict[str, Any]], Any]:
     """Build a NuvuDaemon from a config, with a keyword registry in place of the broker.
 
-    Depends on fake_sdk so every driver the daemon builds loads the fake.
+    Depends on fake_camera so every driver the daemon builds talks to the fake.
     """
     def build(config: dict[str, Any]) -> Any:
         daemon = nuvu_daemon.NuvuDaemon.from_config(config)

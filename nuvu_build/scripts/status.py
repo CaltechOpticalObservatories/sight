@@ -1,8 +1,9 @@
 """Read-only camera report: enumeration, identity, readout modes, every getter and range.
 
-Checks the SDK, the EDT plugin and the camera without the daemon, so stop the daemon first:
-the SDK lets one process open the camera. Sends no setters besides the readout mode 1 that
-connect() selects, disconnects on every exit, and writes the report as JSON to logs/.
+Checks the SDK, the EDT plugin and the camera without the daemon. It takes the channel lock
+the daemon holds while connected, so it refuses to run until the daemon is disconnected or
+stopped. Sends no setters besides the readout mode 1 that connect() selects, disconnects on
+every exit, and writes the report as JSON to logs/.
 Exit status: 0 on success, 1 if no camera was found or the connection failed.
 """
 from __future__ import annotations
@@ -16,6 +17,8 @@ from pathlib import Path
 
 from nuvu import NuvuCamera, Temperature, VersionType
 from nuvu.errors import error_name
+from nuvu_serial import ChannelLock
+from nuvu_serial.serial_line import LOCK_DIRECTORY
 
 LOGS = Path(__file__).resolve().parent.parent / "logs"
 # The camera is on unit 0, Camera Link channel 0; channel 1 is a floating input
@@ -75,6 +78,14 @@ def collect(camera: NuvuCamera) -> dict[str, object]:
 
 def report(args: argparse.Namespace, factory: CameraFactory, stamp: str) -> dict[str, object]:
     """Return the report, or raise RuntimeError if no camera was found or it did not open."""
+    try:
+        with ChannelLock(args.unit, args.channel, LOCK_DIRECTORY):
+            return _report(args, factory, stamp)
+    except OSError as error:
+        raise RuntimeError(f"{error}; disconnect or stop the daemon first") from error
+
+
+def _report(args: argparse.Namespace, factory: CameraFactory, stamp: str) -> dict[str, object]:
     cameras = factory(LOGS / f"status_list_{stamp}.log").list_cameras()
     print("cameras:", cameras, flush=True)
     if not cameras:
