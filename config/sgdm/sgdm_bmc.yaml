@@ -22,6 +22,13 @@ ramp:
   max_step: 0.05              # largest change of any actuator per step
   dwell_s: 0.01               # pause between steps
 
+card:
+  ltest: /opt/Boston Micromachines/sys/bin/bmc_ltest  # run with -b 0 -i only, which reads
+  timeout_s: 10.0
+  # cardstatus, fiberlink and highvoltage run bmc_ltest -i, refused while the daemon holds
+  # the card until bring-up shows that is safe beside an open SDK
+  status_while_connected: false
+
 # last_command.npy, kept between sessions (the sight@ unit's StateDirectory)
 state_dir: /var/lib/sight/bmc
 # Daily commands_<date>.jsonl, one line per command with all 648 values

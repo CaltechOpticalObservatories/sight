@@ -5,12 +5,13 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
+import bmc_dm
 import numpy as np
 import pytest
 import yaml
 from bmc_dm import LAST_COMMAND_FILE, DMConfig
-from fake_bmc import SIGHT_CONFIG, FakeBmcDm
-from keyword_client import Started, get, keywords, put
+from fake_bmc import SIGHT_CONFIG, FakeBmcDm, ltest_output, write_ltest
+from keyword_client import Started, get, keywords, put, wait_for
 
 INST = DMConfig.load(SIGHT_CONFIG)
 SHIPPED_CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sgdm" / "sgdm_bmc.yaml"
@@ -29,7 +30,7 @@ def _flat(name: str) -> np.ndarray:
 
 def _assert_ramped(sent: list[list[float]], start: np.ndarray, target: np.ndarray) -> None:
     """The commands step from start to target, no actuator moving more than STEP at once."""
-    count = max(1, math.ceil(float(np.max(np.abs(target - start))) / STEP))
+    count = max(1, math.ceil(float(np.max(np.abs(target - start))) / STEP - 1e-9))
     assert len(sent) == count
     assert np.abs(np.diff([start, *sent], axis=0)).max() <= STEP + 1e-12
     np.testing.assert_allclose(sent[-1], target)
@@ -208,3 +209,193 @@ def test_humidity_interlock_placeholder(started: Started) -> None:
     reply = keyword["humidity"].handle({})
     assert not reply["ok"] and "no humidity sensor" in reply["error"]
     assert get(keyword["humidityinterlock"]) == "not enforced: no sensor"
+
+
+GRID = {"name": "grid", "amplitude": 0.1, "parameters": {"row": 0, "column": 0, "spacing": 4}}
+
+
+def test_command_values_and_surface(started: Started, tmp_path: pathlib.Path) -> None:
+    """command takes 648 values or a surface, reads the values back, and keeps its note."""
+    _daemon, keyword = started
+    half = 0.5 * _flat("inst")
+    assert put(keyword["command"], {"values": half.tolist(), "note": "half flat"})["ok"]
+    _assert_ramped(_sdk().sent, np.zeros(648), half)
+    np.testing.assert_allclose(get(keyword["command"])["values"], half)
+    before = len(_sdk().sent)
+    piston = np.where(INST.actuator_map.mask, 0.2, 0.0)
+    assert put(keyword["command"], {"values": piston.tolist()})["ok"]
+    _assert_ramped(_sdk().sent[before:], half, np.full(648, 0.2))
+    (history,) = (tmp_path / "history").glob("commands_*.jsonl")
+    notes = [json.loads(line)["note"] for line in history.read_text(encoding="utf-8").splitlines()]
+    assert notes == ["half flat", ""]
+
+
+@pytest.mark.parametrize(("value", "error"), [
+    ({}, "values"),
+    ({"values": [0.0] * 647}, "values must be 648 or (28, 28), got shape (647,)"),
+    ({"values": "flat"}, "values must be numbers"),
+    ({"values": [0.0] * 648, "extra": 1}, "extra"),
+])
+def test_command_refusals(started: Started, value: dict[str, Any], error: str) -> None:
+    """Missing, wrongly sized or non-numeric values and unknown fields send nothing."""
+    _daemon, keyword = started
+    reply = put(keyword["command"], value)
+    assert not reply["ok"] and error in reply["error"], reply
+    assert not _sdk().sent
+
+
+def test_actuator_moves_one_and_keeps_the_rest(started: Started) -> None:
+    """actuator changes one value of the shape held; a sharp one is refused by the guard."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    inst, before = _flat("inst"), len(_sdk().sent)
+    assert put(keyword["actuator"], {"index": 309, "value": inst[309] + 0.05})["ok"]
+    (sent,) = _sdk().sent[before:]
+    assert np.flatnonzero(np.asarray(sent) != inst).tolist() == [309]
+    assert get(keyword["lastcommand"]) == f"actuator 309 to {inst[309] + 0.05:.4f}"
+    for value, error in (({"index": 648, "value": 0.1}, "actuator 648 is not 0 to 647"),
+                         ({"index": 309, "value": 0.9}, "exceeds maxneighborstep")):
+        reply = put(keyword["actuator"], value)
+        assert not reply["ok"] and error in reply["error"], reply
+    assert len(_sdk().sent) == before + 1
+
+
+@pytest.fixture(name="piston_zernikes")
+def fixture_piston_zernikes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make Noll index k a piston of 0.1 k, so Zernike sums are easy to check."""
+    pistons = np.stack([np.where(INST.actuator_map.mask, 0.1 * (k + 1), 0.0) for k in range(4)])
+    monkeypatch.setattr(bmc_dm, "zernike_basis", lambda _map, max_noll: pistons[:max_noll])
+
+
+@pytest.mark.usefixtures("piston_zernikes")
+@pytest.mark.parametrize(("name", "value", "bias", "added"), [
+    ("poke", "309,0.05;310,0.05", "inst", lambda: np.isin(np.arange(648), [309, 310]) * 0.05),
+    ("zernike", "2,0.5;4,0.25", "zero", lambda: np.full(648, 0.5 * 0.2 + 0.25 * 0.4)),
+    ("pattern", GRID, "zero",
+     lambda: INST.actuator_map.to_vector(0.1 * bmc_dm.grid(INST.actuator_map, 0, 0, 4))),
+])
+def test_bias_commands(started: Started, name: str, value: Any, bias: str,
+                       added: Callable[[], np.ndarray]) -> None:
+    """poke, zernike and pattern add to the bias, the default flat until another is chosen."""
+    _daemon, keyword = started
+    assert get(keyword["bias"]) == "inst"
+    assert put(keyword["bias"], bias)["ok"]
+    assert put(keyword[name], value)["ok"]
+    np.testing.assert_allclose(_sdk().sent[-1], (_flat("inst") if bias == "inst" else 0.0)
+                               + added())
+    assert get(keyword["lastcommand"]).startswith(name)
+    assert get(keyword["lastcommand"]).endswith(f" on {bias}")
+
+
+@pytest.mark.parametrize(("name", "value", "error"), [
+    ("bias", "nonesuch", "bias must be 'zero' or a flat"),
+    ("poke", "309,0.5", "exceeds maxneighborstep"),
+    ("pattern", {"name": "letter_f", "amplitude": 0.2}, "exceeds maxneighborstep"),
+    ("pattern", {"name": "edge", "amplitude": 0.1, "parameters": [1]}, "must be a dict"),
+])
+def test_bias_command_refusals(started: Started, name: str, value: Any, error: str) -> None:
+    """An unknown bias, a result too sharp for the guard and bad parameters send nothing."""
+    _daemon, keyword = started
+    reply = put(keyword[name], value)
+    assert not reply["ok"] and error in reply["error"], reply
+    assert not _sdk().sent
+
+
+def test_saveshape_then_apply_it_by_name(started: Started, tmp_path: pathlib.Path) -> None:
+    """A saved shape lands in the state folder with its sidecar and applies by name."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["saveshape"], {"name": "inst_copy", "note": "test"})["ok"]
+    saved = tmp_path / "state" / "shapes"
+    np.testing.assert_allclose(np.load(saved / "inst_copy.npy"), INST.flats["inst"])
+    sidecar = json.loads((saved / "inst_copy.json").read_text(encoding="utf-8"))
+    assert sidecar["note"] == "test" and sidecar["last_command"] == "flat inst"
+    assert sidecar["config"] == "Sight DM" and sidecar["soft_limits"] == [0.0, 0.98]
+    assert {"time", "max_neighbor_step", "sight_commit", "driver_commit"} <= sidecar.keys()
+    assert "inst_copy" in get(keyword["shapes"]).split(";")
+    assert not put(keyword["saveshape"], {"name": "inst_copy"})["ok"]
+    assert put(keyword["zero"], True)["ok"]
+    before = len(_sdk().sent)
+    assert put(keyword["shape"], "inst_copy")["ok"]
+    _assert_ramped(_sdk().sent[before:], np.zeros(648), _flat("inst"))
+    assert get(keyword["shape"]) == "inst_copy" and get(keyword["flat"]) == ""
+
+
+def test_shape_from_an_absolute_path(started: Started, tmp_path: pathlib.Path) -> None:
+    """A .txt vector applies by absolute path; a relative path is refused."""
+    _daemon, keyword = started
+    path = tmp_path / "piston.txt"
+    np.savetxt(path, np.full(648, 0.1))
+    assert put(keyword["shape"], str(path))["ok"]
+    np.testing.assert_allclose(_sdk().sent[-1], np.full(648, 0.1))
+    assert get(keyword["shape"]) == str(path)
+    before = len(_sdk().sent)
+    reply = put(keyword["shape"], "piston.txt")
+    assert not reply["ok"] and "absolute path" in reply["error"]
+    assert len(_sdk().sent) == before
+
+
+def _history_descriptions(tmp_path: pathlib.Path) -> list[str]:
+    (history,) = (tmp_path / "history").glob("commands_*.jsonl")
+    return [json.loads(line)["description"]
+            for line in history.read_text(encoding="utf-8").splitlines()]
+
+
+def test_routine_runs_and_ends_on_the_bias(started: Started, tmp_path: pathlib.Path) -> None:
+    """flash_edge runs in the background, ends back on the bias, and the history has only
+    its start and end."""
+    _daemon, keyword = started
+    assert put(keyword["flatten"], True)["ok"]
+    flash = {"name": "flash_edge", "parameters": {"iterations": 2, "pause_s": 0.0}}
+    assert put(keyword["routine"], flash)["ok"]
+    wait_for(lambda: get(keyword["routinestatus"]) == "done flash_edge", "the routine")
+    np.testing.assert_allclose(_sdk().sent[-1], _flat("inst"))
+    description = "routine flash_edge {'iterations': 2, 'pause_s': 0.0} on inst"
+    assert _history_descriptions(tmp_path) == [
+        "flat inst", f"{description}: started",
+        f"{description}: done flash_edge, back to the bias"]
+
+
+def test_routine_with_a_sharp_step_never_starts(started: Started) -> None:
+    """Flashing the edge by -0.1 on inst, whose edge already steps 0.136, fails the guard, so
+    nothing is sent at all."""
+    _daemon, keyword = started
+    reply = put(keyword["routine"], {"name": "flash_edge", "parameters": {"amplitude": -0.1}})
+    assert not reply["ok"] and "step 1: largest neighbor step" in reply["error"], reply
+    assert not _sdk().sent and get(keyword["routinestatus"]) == "idle"
+
+
+@pytest.mark.parametrize(("name", "value", "status", "end"), [
+    ("routinestop", True, "stopped flash_edge by routinestop", "inst"),
+    ("zero", True, "stopped flash_edge by zero", "zero"),
+    ("isconnected", False, "stopped flash_edge by disconnect", "zero"),
+])
+def test_routine_stops(started: Started, name: str, value: Any, status: str,
+                       end: str) -> None:
+    """routinestop goes back to the bias; any other command or a disconnect wins instead."""
+    _daemon, keyword = started
+    slow = {"name": "flash_edge", "parameters": {"pause_s": 10.0}}
+    assert put(keyword["routine"], slow)["ok"]
+    wait_for(lambda: get(keyword["routinestatus"]).startswith("running flash_edge: step 1"),
+             "the first step")
+    assert put(keyword[name], value)["ok"]
+    assert get(keyword["routinestatus"]) == status
+    np.testing.assert_allclose(_sdk().sent[-1], _flat("inst") if end == "inst" else 0.0)
+
+
+def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, Any]], Any],
+                                             bmc_config: dict[str, Any],
+                                             tmp_path: pathlib.Path) -> None:
+    """The card is read with bmc_ltest -b 0 -i only once the daemon has let go of it."""
+    stub = write_ltest(tmp_path, ltest_output())
+    daemon = make_daemon({**bmc_config, "card": {"ltest": str(stub)}})
+    daemon.on_start()
+    keyword = keywords(daemon)
+    reply = keyword["cardstatus"].handle({})
+    assert not reply["ok"] and "only while disconnected" in reply["error"]
+    assert put(keyword["isconnected"], False)["ok"]
+    assert get(keyword["cardstatus"]).startswith("ok: hardware v2000_6.0, fiber 0x00000018")
+    assert get(keyword["fiberlink"]) is True and get(keyword["highvoltage"]) is True
+    write_ltest(tmp_path, ltest_output(fiber=0b100, hv=0))
+    assert get(keyword["fiberlink"]) is False and get(keyword["highvoltage"]) is False
+    daemon.on_stop()
