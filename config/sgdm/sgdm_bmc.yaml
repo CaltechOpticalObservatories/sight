@@ -29,6 +29,12 @@ card:
   # the card until bring-up shows that is safe beside an open SDK
   status_while_connected: false
 
+handoff:
+  # How release hands the mirror to the RTC's fast control: close ramps to zero and closes
+  # the card. shared and close_no_zero are placeholders until hardware shows card 1 can be
+  # shared or a patched SDK closes without zeroing; undecided refuses release
+  route: close
+
 # last_command.npy, kept between sessions (the sight@ unit's StateDirectory)
 state_dir: /var/lib/sight/bmc
 # Daily commands_<date>.jsonl, one line per command with all 648 values

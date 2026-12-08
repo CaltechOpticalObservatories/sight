@@ -2,7 +2,7 @@
 import json
 import math
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import bmc_dm
@@ -399,3 +399,94 @@ def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, An
     write_ltest(tmp_path, ltest_output(fiber=0b100, hv=0))
     assert get(keyword["fiberlink"]) is False and get(keyword["highvoltage"]) is False
     daemon.on_stop()
+
+
+@pytest.fixture(name="closing")
+def fixture_closing(make_daemon: Callable[[dict[str, Any]], Any],
+                    bmc_config: dict[str, Any]) -> Iterator[Started]:
+    """A started daemon whose release closes the card; it is stopped afterwards."""
+    daemon = make_daemon({**bmc_config, "handoff": {"route": "close"}})
+    daemon.on_start()
+    yield daemon, keywords(daemon)
+    daemon.on_stop()
+
+
+def test_release_zeroes_closes_and_refuses_everything(closing: Started,
+                                                      tmp_path: pathlib.Path) -> None:
+    """release ramps to zero and closes; while released nothing reaches the mirror or card."""
+    _daemon, keyword = closing
+    assert put(keyword["flatten"], True)["ok"]
+    before = len(_sdk().sent)
+    assert put(keyword["release"], True)["ok"]
+    _assert_ramped(_sdk().sent[before:], _flat("inst"), np.zeros(648))
+    assert _sdk().close_count == 1
+    assert get(keyword["mirrorstate"]) == "released" and get(keyword["isconnected"]) is False
+    assert get(keyword["status"]).startswith("released:")
+    assert _history_descriptions(tmp_path)[-1] == "release: zero"
+    for name, value in (("safe", True), ("flatten", True), ("zero", True), ("restore", True),
+                        ("isconnected", True), ("poke", "309,0.05"),
+                        ("routine", {"name": "flash_edge"})):
+        reply = put(keyword[name], value)
+        assert not reply["ok"] and "released" in reply["error"], (name, reply)
+    for name in ("command", "commandrange", "cardstatus"):
+        assert not keyword[name].handle({})["ok"], name
+    assert not put(keyword["release"], True)["ok"]
+    assert put(keyword["isconnected"], False)["ok"]
+    assert _sdk().calls_after_close == 0 and len(FakeBmcDm.instances) == 1
+
+
+def test_takeover_reads_only(closing: Started, cards: pathlib.Path) -> None:
+    """takeover fails while the card cannot be opened, then opens it without sending."""
+    _daemon, keyword = closing
+    assert put(keyword["release"], True)["ok"]
+    (cards / "bmc_mdrv0").unlink()
+    assert not put(keyword["takeover"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "released"
+    (cards / "bmc_mdrv0").touch()
+    assert put(keyword["takeover"], True)["ok"]
+    assert get(keyword["mirrorstate"]) == "zeroed" and not FakeBmcDm.instances[-1].sent
+    assert not put(keyword["takeover"], True)["ok"]
+    assert put(keyword["flatten"], True)["ok"]
+
+
+def test_restart_stays_released(make_daemon: Callable[[dict[str, Any]], Any],
+                                bmc_config: dict[str, Any]) -> None:
+    """A daemon stopped while released leaves the mirror alone and starts released."""
+    config = {**bmc_config, "handoff": {"route": "close"}}
+    daemon = make_daemon(config)
+    daemon.on_start()
+    assert put(keywords(daemon)["release"], True)["ok"]
+    daemon.on_stop()
+    again = make_daemon(config)
+    again.on_start()
+    assert len(FakeBmcDm.instances) == 1
+    assert get(keywords(again)["mirrorstate"]) == "released"
+    again.on_stop()
+    assert len(FakeBmcDm.instances) == 1
+
+
+@pytest.mark.parametrize(("route", "error"), [
+    (None, "undecided"),
+    ("shared", "shared is not implemented yet"),
+    ("close_no_zero", "close_no_zero is not implemented yet"),
+])
+def test_unready_routes_refuse_release(make_daemon: Callable[[dict[str, Any]], Any],
+                                       bmc_config: dict[str, Any], route: str | None,
+                                       error: str) -> None:
+    """Without the close route, release is refused and the mirror stays connected."""
+    config = bmc_config if route is None else {**bmc_config, "handoff": {"route": route}}
+    daemon = make_daemon(config)
+    daemon.on_start()
+    keyword = keywords(daemon)
+    reply = put(keyword["release"], True)
+    assert not reply["ok"] and error in reply["error"], reply
+    assert get(keyword["mirrorstate"]) == "zeroed" and not _sdk().sent
+    daemon.on_stop()
+
+
+def test_bad_route_stops_the_start(make_daemon: Callable[[dict[str, Any]], Any],
+                                   bmc_config: dict[str, Any]) -> None:
+    """An unknown handoff route is a config error."""
+    daemon = make_daemon({**bmc_config, "handoff": {"route": "teleport"}})
+    with pytest.raises(ValueError, match="handoff.route must be one of"):
+        daemon.on_start()

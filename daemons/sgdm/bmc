@@ -28,7 +28,14 @@ and ends back on the bias. Any other command stops it where it is; routinestop r
 to the bias.
 
 cardstatus, fiberlink and highvoltage run bmc_ltest -i, which only reads registers, and are
-refused while connected unless card.status_while_connected is true.
+refused while connected or released unless card.status_while_connected is true.
+
+release hands the mirror to the RTC's fast control the way handoff.route says: close ramps
+to zero and closes the card (close_dm zeroes it too); shared (both processes hold card 1)
+and close_no_zero (a patched SDK) are placeholders until hardware and the fast control
+exist, and undecided refuses. While released, every command, readback, safe and
+isconnected true is refused, stopping the daemon leaves the mirror alone, and a restart
+stays released. takeover opens the card again, reading only, as connecting does.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
@@ -44,6 +51,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
@@ -101,6 +109,19 @@ NO_SENSOR: Final = "not enforced: no sensor"
 ZERO_BIAS: Final = "zero"
 GIT_TIMEOUT_S: Final = 5.0
 UNKNOWN_COMMIT: Final = "unknown"
+# In the state folder while the mirror is released, so a restart does not take it back
+RELEASED_MARKER: Final = "released"
+RELEASED: Final = "released"
+RELEASED_ERROR: Final = "the mirror is released to the fast control; takeover first"
+
+
+class HandoffRoute(StrEnum):
+    """How release hands the mirror to the RTC's fast control."""
+
+    UNDECIDED = "undecided"
+    SHARED = "shared"
+    CLOSE_NO_ZERO = "close_no_zero"
+    CLOSE = "close"
 
 
 def _started[Part](part: Part | None, what: str) -> Part:
@@ -149,6 +170,15 @@ def _parameters(value: Mapping[str, Any], what: str) -> dict[str, Any]:
     return parameters
 
 
+def _route(value: Any) -> HandoffRoute:
+    """Return the configured handoff route, or raise naming the choices."""
+    try:
+        return HandoffRoute(value)
+    except ValueError as error:
+        raise ValueError(f"handoff.route must be one of {', '.join(HandoffRoute)}, "
+                         f"got {value!r}") from error
+
+
 def _no_humidity_sensor() -> float:
     raise RuntimeError(f"no humidity sensor is fitted; the interlock is {NO_SENSOR}")
 
@@ -183,6 +213,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._routines: RoutineRunner | None = None
         self._read_status: Callable[[], CardStatus] | None = None
         self._card_while_connected = False
+        self._route = HandoffRoute.UNDECIDED
+        self._released_marker: Path | None = None
         # A flat name or ZERO_BIAS, under poke, zernike and pattern
         self._bias = ZERO_BIAS
         # Serializes commands, ramps and connection changes; the last write wins
@@ -214,6 +246,11 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         """The background routine runner."""
         return _started(self._routines, "routine runner")
 
+    @property
+    def released(self) -> bool:
+        """True while the fast control has the mirror."""
+        return self._released_marker is not None and self._released_marker.exists()
+
     def on_start(self) -> None:
         """Build the driver from config, register keywords, then connect without sending.
 
@@ -242,6 +279,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
             _number(self.get_config("card.timeout_s", dm_card.LTEST_TIMEOUT_S), "card.timeout_s"))
         # Only a literal true lifts the refusal
         self._card_while_connected = self.get_config("card.status_while_connected") is True
+        self._route = _route(self.get_config("handoff.route", str(HandoffRoute.UNDECIDED)))
+        self._released_marker = state_dir / RELEASED_MARKER
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_limit_keywords()
@@ -253,13 +292,19 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._register_card_keywords()
         self._register_report_keywords()
         self._register_interlock_keywords()
+        self._register_handoff_keywords()
+        if self.released:
+            self.logger.warning("Starting released: the fast control has the mirror until "
+                                "takeover")
+            return
         try:
             self._connect()
         except DMError as error:
             self.logger.warning("Mirror not available (%s); starting disconnected", error)
 
     def on_stop(self) -> None:
-        """Ramp to zero and disconnect; failures are logged, as nobody is left to ask."""
+        """Ramp to zero and disconnect, or leave a released mirror alone; failures are
+        logged, as nobody is left to ask."""
         self._close()
 
     def _state_dir(self) -> Path:
@@ -433,9 +478,10 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     def _register_report_keywords(self) -> None:
         registry = self.keyword_registry
         registry.string("mirrorstate",
-                        getter=lambda: str(self.dm.status_report().mirror_state),
-                        description="off (disconnected), zeroed (connected, nothing sent) or "
-                                    "holding (the last command is on the mirror).")
+                        getter=self._mirror_state,
+                        description="off (disconnected), zeroed (connected, nothing sent), "
+                                    "holding (the last command is on the mirror) or released "
+                                    "(the fast control has it).")
         registry.string("lastcommand",
                         getter=self._last_command,
                         description="What the daemon last sent, with how many values were "
@@ -470,7 +516,23 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                         description="Humidity interlock state; once a sensor is fitted, "
                                     "humidity at the limit zeroes the mirror.")
 
+    def _register_handoff_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.trigger("release", action=self._release, timeout_s=COMMAND_TIMEOUT_S,
+                         description="Hand the mirror to the fast control by handoff.route.")
+        registry.trigger("takeover", action=self._takeover, timeout_s=CONNECT_TIMEOUT_S,
+                         description="Take the mirror back from the fast control, reading "
+                                     "only.")
+        registry.string("handoffroute", getter=lambda: str(self._route),
+                        description="How release hands over: undecided, shared, "
+                                    "close_no_zero or close.")
+
+    def _mirror_state(self) -> str:
+        return RELEASED if self.released else str(self.dm.status_report().mirror_state)
+
     def _status(self) -> str:
+        if self.released:
+            return f"{RELEASED}: the fast control has the mirror until takeover"
         if not self._connected():
             return f"{MirrorState.OFF}: not connected"
         vector = self._mirror_vector()
@@ -497,7 +559,12 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         return "" if sent_at is None else sent_at.isoformat(timespec="milliseconds")
 
     def _mirror_vector(self) -> FloatArray:
-        """Return what the mirror holds: zeros until the first command after connect."""
+        """Return what the mirror holds: zeros until the first command after connect.
+
+        Every command and readback comes here first, so all are refused while released.
+        """
+        if self.released:
+            raise RuntimeError(RELEASED_ERROR)
         state = self.dm.status_report().mirror_state
         if state is MirrorState.OFF:
             raise RuntimeError("the daemon is not connected to the mirror")
@@ -609,6 +676,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     def _restore(self) -> None:
         self._stop_routine("restore")
         with self._lock:
+            self._mirror_vector()
             self._send(self.dm.get_vector(), LastCommand("restore"))
 
     def _start_routine(self, value: Mapping[str, Any]) -> None:
@@ -664,8 +732,9 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
 
     def _read_card(self) -> CardStatus:
         with self._lock:
-            if self._connected() and not self._card_while_connected:
-                raise RuntimeError("the card is read only while disconnected, until bring-up "
+            if (self._connected() or self.released) and not self._card_while_connected:
+                raise RuntimeError("the card is read only while disconnected and not released, "
+                                   "until bring-up "
                                    "shows bmc_ltest -i is safe beside an open SDK "
                                    "(card.status_while_connected)")
             return _started(self._read_status, "card reader")()
@@ -721,23 +790,51 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                 raise RuntimeError("disconnect incomplete: " + "; ".join(failures))
             return
         with self._lock:
+            if self.released:
+                raise RuntimeError(RELEASED_ERROR)
             if not self._connected():
                 self._connect()
+
+    def _release(self) -> None:
+        with self._lock:
+            if self.released:
+                raise RuntimeError("the mirror is released already")
+            if self._route is HandoffRoute.UNDECIDED:
+                raise RuntimeError("the handoff route is undecided (handoff.route) until "
+                                   "hardware shows whether two processes can open card 1")
+            if self._route is not HandoffRoute.CLOSE:
+                raise RuntimeError(f"handoff route {self._route} is not implemented yet")
+            self._mirror_vector()
+        failures = self._close(release=True)
+        if not self.released:
+            raise RuntimeError("release incomplete: " + "; ".join(failures))
+        self.logger.info("Released the mirror to the fast control (route %s)", self._route)
+
+    def _takeover(self) -> None:
+        with self._lock:
+            if not self.released:
+                raise RuntimeError("the mirror is not released")
+            # Fails while the fast control still holds the card; the mirror stays released
+            self._connect()
+            _started(self._released_marker, "released marker").unlink()
+        self.logger.info("Took the mirror back from the fast control")
 
     def _connect(self) -> None:
         with self._lock:
             self.dm.connect()
             self._last = LastCommand()
 
-    def _close(self) -> list[str]:
-        """Ramp to zero, then disconnect; returns the failed steps."""
+    def _close(self, *, release: bool = False) -> list[str]:
+        """Ramp to zero, then disconnect, marking the mirror released once closed if asked;
+        returns the failed steps."""
         failures = []
-        self._stop_routine("disconnect")
+        self._stop_routine("release" if release else "disconnect")
         with self._lock:
             if not self._connected():
                 return []
             try:
-                self._send(np.zeros(self.dm.actuator_map.num_actuators), LastCommand("zero"))
+                self._send(np.zeros(self.dm.actuator_map.num_actuators),
+                           LastCommand("release: zero" if release else "zero"))
             except (DMError, ValueError) as error:
                 failures.append(f"could not ramp to zero: {error}")
             try:
@@ -745,6 +842,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
             except DMError as error:
                 failures.append(f"could not close the mirror: {error}")
             self._last = LastCommand()
+            if release and not self._connected():
+                _started(self._released_marker, "released marker").touch()
         for failure in failures:
             self.logger.error("Disconnect: %s", failure)
         return failures
