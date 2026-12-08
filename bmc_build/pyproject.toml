@@ -9,7 +9,7 @@ strict = true
 
 # None of these ship type information
 [[tool.mypy.overrides]]
-module = ["bmc", "hardware_device_base", "poppy"]
+module = ["bmc", "hardware_device_base", "poppy", "libby.*", "yaml"]
 ignore_missing_imports = true
 
 [tool.ruff]

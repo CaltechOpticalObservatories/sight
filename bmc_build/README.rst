@@ -48,6 +48,9 @@ Each layer depends on the one below it::
      - Build the SDK without sudo (section 3); run every software check
    * - ``run.sh``, ``scripts/``
      - Launcher and bring-up scripts (``testing.rst``)
+   * - ``scripts/daemon_check.py``
+     - Hardware checks through the running ``sgdm/bmc`` daemon: predict each command,
+       send it, compare the readback and history; routines, state and Zernike fits
    * - ``tests/``, ``pyproject.toml``
      - Tests for the scripts against a fake SDK and a stub ``bmc_ltest``; tool settings
 
