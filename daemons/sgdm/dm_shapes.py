@@ -193,7 +193,7 @@ def zernikes(actuator_map: ActuatorMap, nolls: list[int]) -> FloatArray:
     try:
         basis = bmc_dm.zernike_basis(actuator_map, max(nolls))
     except ImportError as error:
-        raise RuntimeError("Zernikes need poppy; install sight with --extra zernike") from error
+        raise RuntimeError("Zernikes need poppy: uv sync --all-packages --extra zernike") from error
     return np.asarray(basis[np.asarray(nolls) - 1], dtype=np.float64)
 
 

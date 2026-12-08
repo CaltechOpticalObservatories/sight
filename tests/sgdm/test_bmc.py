@@ -119,22 +119,39 @@ def test_refused_flat_sends_nothing(started: Started, name: str, error: str) -> 
     assert get(keyword["mirrorstate"]) == "zeroed"
 
 
-def test_restore_ramps_to_the_saved_command_clipped(
-        make_daemon: Callable[[dict[str, Any]], Any], bmc_config: dict[str, Any],
-        tmp_path: pathlib.Path) -> None:
-    """The last session's command is loaded from the state folder, not sent; restore ramps
-    to it, clipped to the soft limits."""
+def test_after_a_crash_the_saved_shape_is_held(make_daemon: Callable[[dict[str, Any]], Any],
+                                               bmc_config: dict[str, Any],
+                                               tmp_path: pathlib.Path) -> None:
+    """A clean stop saves zero, so a saved shape means the box still holds it: it is
+    reported, restore keeps it, and ramps start from it."""
     (tmp_path / "state").mkdir()
-    np.save(tmp_path / "state" / LAST_COMMAND_FILE, np.full(648, 1.0))
+    np.save(tmp_path / "state" / LAST_COMMAND_FILE, _flat("inst"))
     daemon = make_daemon(bmc_config)
     daemon.on_start()
     keyword = keywords(daemon)
-    assert not _sdk().sent and get(keyword["commandrange"]) == "0.0000,0.0000"
+    assert not _sdk().sent and get(keyword["mirrorstate"]) == "holding"
     assert put(keyword["restore"], True)["ok"]
-    _assert_ramped(_sdk().sent, np.zeros(648), np.full(648, 0.98))
-    assert get(keyword["lastcommand"]) == "restore (648 clipped)"
-    assert get(keyword["atlimit"]) == 648
+    np.testing.assert_allclose(_sdk().sent, [_flat("inst")])
+    assert put(keyword["zero"], True)["ok"]
+    _assert_ramped(_sdk().sent[1:], _flat("inst"), np.zeros(648))
     daemon.on_stop()
+
+
+def test_restore_after_a_clean_close(started: Started) -> None:
+    """restore ramps to the shape held at the last disconnect; a zero before it is skipped."""
+    _daemon, keyword = started
+    reply = put(keyword["restore"], True)
+    assert not reply["ok"] and "nothing to restore" in reply["error"]
+    assert put(keyword["flatten"], True)["ok"]
+    for zero_first in (False, True):
+        if zero_first:
+            assert put(keyword["zero"], True)["ok"]
+        assert put(keyword["isconnected"], False)["ok"]
+        assert put(keyword["isconnected"], True)["ok"]
+        assert get(keyword["mirrorstate"]) == "zeroed"
+        assert put(keyword["restore"], True)["ok"]
+        _assert_ramped(FakeBmcDm.instances[-1].sent, np.zeros(648), _flat("inst"))
+        assert get(keyword["lastcommand"]) == "restore"
 
 
 def test_disconnect_ramps_to_zero_then_closes(started: Started) -> None:

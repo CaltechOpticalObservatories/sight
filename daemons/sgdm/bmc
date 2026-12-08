@@ -3,8 +3,12 @@
 Daemon for the SIGHT deformable mirror, a BMC kilo-DM (648 actuators) on PCIe card 1.
 
 For calibrations and everyday engineering; the RTC's fast control is separate. It is the
-only process that opens the mirror while it runs. Connecting only reads: the command saved
-by the last session is loaded, and restore, flatten or zero is the operator's choice.
+only process that opens the mirror while it runs. Connecting only reads. The mirror is
+taken to hold the command the last session saved, which is zero after a clean stop and its
+last shape after a crash (kill -9 can neither ramp nor close), and every ramp starts from
+it. restore ramps to the shape held when the mirror last closed (disconnect, stop or
+release; a mirror already at zero leaves the shape before it), or after a crash the shape
+still held.
 
 Commands are absolute and normalized: 0 is 0 V and 1 is the profile's vlim. Every command
 is clipped to the soft limits, refused if neighboring actuators would differ by more than
@@ -111,6 +115,7 @@ GIT_TIMEOUT_S: Final = 5.0
 UNKNOWN_COMMIT: Final = "unknown"
 # In the state folder while the mirror is released, so a restart does not take it back
 RELEASED_MARKER: Final = "released"
+RESTORE_FILE: Final = "restore_point.npy"
 RELEASED: Final = "released"
 RELEASED_ERROR: Final = "the mirror is released to the fast control; takeover first"
 
@@ -214,7 +219,8 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._read_status: Callable[[], CardStatus] | None = None
         self._card_while_connected = False
         self._route = HandoffRoute.UNDECIDED
-        self._released_marker: Path | None = None
+        # The state folder, once on_start has made it
+        self._state: Path | None = None
         # A flat name or ZERO_BIAS, under poke, zernike and pattern
         self._bias = ZERO_BIAS
         # Serializes commands, ramps and connection changes; the last write wins
@@ -249,7 +255,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
     @property
     def released(self) -> bool:
         """True while the fast control has the mirror."""
-        return self._released_marker is not None and self._released_marker.exists()
+        return self._state is not None and (self._state / RELEASED_MARKER).exists()
 
     def on_start(self) -> None:
         """Build the driver from config, register keywords, then connect without sending.
@@ -280,7 +286,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         # Only a literal true lifts the refusal
         self._card_while_connected = self.get_config("card.status_while_connected") is True
         self._route = _route(self.get_config("handoff.route", str(HandoffRoute.UNDECIDED)))
-        self._released_marker = state_dir / RELEASED_MARKER
+        self._state = state_dir
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_limit_keywords()
@@ -411,8 +417,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         registry.trigger("restore",
                          action=self._restore,
                          timeout_s=COMMAND_TIMEOUT_S,
-                         description="Ramp to the last command, after connect the one saved "
-                                     "by the last session.")
+                         description="Ramp to the shape held when the mirror last closed.")
 
     def _register_shape_keywords(self) -> None:
         registry = self.keyword_registry
@@ -479,9 +484,9 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         registry = self.keyword_registry
         registry.string("mirrorstate",
                         getter=self._mirror_state,
-                        description="off (disconnected), zeroed (connected, nothing sent), "
-                                    "holding (the last command is on the mirror) or released "
-                                    "(the fast control has it).")
+                        description="off (disconnected), zeroed (every actuator at 0), "
+                                    "holding (a shape, after a crash the last session's) or "
+                                    "released (the fast control has it).")
         registry.string("lastcommand",
                         getter=self._last_command,
                         description="What the daemon last sent, with how many values were "
@@ -528,7 +533,12 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                                     "close_no_zero or close.")
 
     def _mirror_state(self) -> str:
-        return RELEASED if self.released else str(self.dm.status_report().mirror_state)
+        if self.released:
+            return RELEASED
+        if not self._connected():
+            return str(MirrorState.OFF)
+        held = self._mirror_vector()
+        return str(MirrorState.HOLDING if np.any(held) else MirrorState.ZEROED)
 
     def _status(self) -> str:
         if self.released:
@@ -537,7 +547,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
             return f"{MirrorState.OFF}: not connected"
         vector = self._mirror_vector()
         step = max_neighbor_step(self.dm.actuator_map, vector)
-        state = self.dm.status_report().mirror_state
+        state = self._mirror_state()
         last = self._last.summary() or "none since connect"
         return (f"{state}: {_pair(vector)}, largest neighbor step {step:.3f}, "
                 f"last command {last}")
@@ -559,17 +569,14 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         return "" if sent_at is None else sent_at.isoformat(timespec="milliseconds")
 
     def _mirror_vector(self) -> FloatArray:
-        """Return what the mirror holds: zeros until the first command after connect.
+        """Return what the mirror holds: the last command, after connect the saved one.
 
         Every command and readback comes here first, so all are refused while released.
         """
         if self.released:
             raise RuntimeError(RELEASED_ERROR)
-        state = self.dm.status_report().mirror_state
-        if state is MirrorState.OFF:
+        if not self._connected():
             raise RuntimeError("the daemon is not connected to the mirror")
-        if state is MirrorState.ZEROED:
-            return np.zeros(self.dm.actuator_map.num_actuators)
         return self.dm.get_vector()
 
     def _check_flat(self, name: str) -> str | None:
@@ -677,7 +684,34 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         self._stop_routine("restore")
         with self._lock:
             self._mirror_vector()
-            self._send(self.dm.get_vector(), LastCommand("restore"))
+            self._send(self._restore_point(), LastCommand("restore"))
+
+    def _restore_point(self) -> FloatArray:
+        path = _started(self._state, "state folder") / RESTORE_FILE
+        try:
+            vector = np.load(path, allow_pickle=False)
+        except FileNotFoundError as error:
+            raise RuntimeError("nothing to restore: no shape was held when the mirror last "
+                               "closed") from error
+        except (OSError, EOFError, ValueError) as error:
+            raise RuntimeError(f"cannot read the restore point {path}: {error}") from error
+        if vector.shape != (self.dm.actuator_map.num_actuators,):
+            raise RuntimeError(f"the restore point {path} has shape {vector.shape}")
+        return np.asarray(vector, dtype=np.float64)
+
+    def _save_restore_point(self, held: FloatArray) -> None:
+        """Keep the shape for restore; a mirror at zero keeps the shape saved before it."""
+        if not np.any(held):
+            return
+        path = _started(self._state, "state folder") / RESTORE_FILE
+        # Write a temporary file and rename it, so a crash never leaves a partial file
+        temporary = path.with_name(f".{path.name}.tmp")
+        try:
+            with temporary.open("wb") as file:
+                np.save(file, held)
+            temporary.replace(path)
+        except OSError as error:
+            self.logger.warning("Could not save the restore point %s: %s", path, error)
 
     def _start_routine(self, value: Mapping[str, Any]) -> None:
         parameters = _parameters(value, "routine")
@@ -816,13 +850,21 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                 raise RuntimeError("the mirror is not released")
             # Fails while the fast control still holds the card; the mirror stays released
             self._connect()
-            _started(self._released_marker, "released marker").unlink()
+            (_started(self._state, "state folder") / RELEASED_MARKER).unlink()
         self.logger.info("Took the mirror back from the fast control")
 
     def _connect(self) -> None:
         with self._lock:
             self.dm.connect()
             self._last = LastCommand()
+            held = self.dm.get_vector()
+            if np.any(held):
+                # A clean stop saves zero, so a saved shape means the last session crashed
+                # and the driver box still holds it
+                self.logger.warning("The last session did not close cleanly; the mirror is "
+                                    "taken to hold its last command (%s) and commands ramp "
+                                    "from it", _pair(held))
+                self._save_restore_point(held)
 
     def _close(self, *, release: bool = False) -> list[str]:
         """Ramp to zero, then disconnect, marking the mirror released once closed if asked;
@@ -832,6 +874,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
         with self._lock:
             if not self._connected():
                 return []
+            self._save_restore_point(self._mirror_vector())
             try:
                 self._send(np.zeros(self.dm.actuator_map.num_actuators),
                            LastCommand("release: zero" if release else "zero"))
@@ -843,7 +886,7 @@ class BmcDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-
                 failures.append(f"could not close the mirror: {error}")
             self._last = LastCommand()
             if release and not self._connected():
-                _started(self._released_marker, "released marker").touch()
+                (_started(self._state, "state folder") / RELEASED_MARKER).touch()
         for failure in failures:
             self.logger.error("Disconnect: %s", failure)
         return failures
