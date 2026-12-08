@@ -125,6 +125,8 @@ def test_shipped_edt_config() -> None:
     settings = {key: value.strip() for key, value in directives.items()}
     assert (settings["width"], settings["height"], settings["depth"]) == ("128", "134", "16")
     assert settings["serial_term"] == "<0a 0d>"
+    assert settings["fv_once"] == "0", "edttake has no framesync"
+    assert int(settings["user_timeout"]) > 1000, "a 1 s exposure must not time out"
 
 
 @pytest.fixture

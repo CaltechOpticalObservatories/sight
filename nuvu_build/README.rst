@@ -220,8 +220,9 @@ Facts that matter
   the Python driver's ``connect()`` selects mode 1, as Nuvu's examples do.
 * Every ``ncCamOpen`` sets the target temperature to the camera's default,
   -60 °C. The camera also cools from power-on.
-* ``nc_16cl.cfg`` turns on framesync (``fv_once``); the VisionLink F1 supports
-  it.
+* ``nc_16cl.cfg`` sets ``fv_once``, which only works with the plugin's freerun
+  acquisition and framesync. edttake has neither and gets no frames with it, so
+  ``edt/nuvu_hnu128.cfg`` leaves it off.
 * With the camera off, a full scan returns "no camera" after about 10 s;
   channel 1 is an unused input whose serial line floats.
 
