@@ -152,8 +152,9 @@ def make_daemon(nuvu_daemon: ModuleType,
 @pytest.fixture
 def started(make_daemon: Callable[[dict[str, Any]], Any],
             nuvu_config: dict[str, Any]) -> Iterator[Started]:
-    """A started daemon and its keywords by name; its grabber is stopped afterwards."""
+    """A started daemon and its keywords by name; its monitor and grabber stop afterwards."""
     daemon = make_daemon(nuvu_config)
     daemon.on_start()
     yield daemon, keywords(daemon)
+    daemon.monitor.stop()
     daemon.grabber.stop()

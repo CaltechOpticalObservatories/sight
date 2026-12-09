@@ -20,6 +20,17 @@ hardware:
 
 limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
+  # C; a reading outside min/max makes the camera safe and trips health until healthreset.
+  # Bench values for running without the cooler; revisit once it is connected
+  temperatures:
+    ccd: {min: -25.0}
+    power_supply: {max: 42.0}
+    fpga: {max: 58.0}
+    heatsink: {max: 25.0}
+
+monitor:
+  temperature_period_s: 10.0  # how often the temperatures are read
+  stall_s: 5.0                # streaming this long without a new frame reads as stalled
 
 grabber:
   executable: /opt/edttake/bin/hwacq-edttake  # nuvu_build/install_edttake.sh builds it
