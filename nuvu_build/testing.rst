@@ -18,10 +18,10 @@ installation. Building the host side is in
 
 .. warning::
 
-   **Streaming has not run through the daemon yet,** only on the serial bench (2026-12-08).
-   Start it only in `Phase 2b`_, step by step. Round 1 (2026-12-04) showed that the SDK,
-   opened through its EDT plugin, holds the channel's DMA buffers, so edttake could not take
-   frames; the daemon has used no SDK since.
+   **Streaming has run through the daemon only warm, with EM gain at its minimum** (Phase
+   2b, 2026-12-09). Take every later phase step by step. Round 1 (2026-12-04) showed that the
+   SDK, opened through its EDT plugin, holds the channel's DMA buffers, so edttake could not
+   take frames; the daemon has used no SDK since.
 
 At a glance
 ===========
@@ -247,15 +247,15 @@ Test phases
    * - 2b. Grabber
      - See `Phase 2b`_
      - Gain 1; cap on; under 4 min
-     - Round 1 blocked 2026-12-04 (the SDK's EDT plugin and edttake cannot share the channel); steps a and b passed 2026-12-08 with the serial driver and the patched edttake (``README.rst``, section 5); step c next
+     - Passed 2026-12-09 with the serial driver and the patched edttake (``README.rst``, section 5); see `Serial driver results (2026-12-08 and 09)`_. Round 1 blocked 2026-12-04
    * - 3. Dark frames, warm
      - See `Phase 3`_
      - Gain 1; cap on
-     - Passed 2026-11-03 with the bring-up scripts; through the daemon waits for Phase 2b
+     - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 4. Edge cases
      - See `Phase 4`_
      - Gain 1; cap on
-     - Passed 2026-11-03 with the bring-up scripts; through the daemon waits for Phase 2b
+     - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 5. Mild cooling
      - See `Phase 5`_
      - Target ≥ -20 °C; gain 1
@@ -371,7 +371,7 @@ Settle, and record in the session log:
 - Do ``ccdtemp`` and the other keywords answer while streaming?
 - Are ``exposuretime``, ``emgain`` and ``shutter`` accepted while acquiring?
 - While streaming: does ``sight stop sgwfs_nuvu`` leave ``nuvu_frame`` in ``/milk/shm``,
-  with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``sudo kill -9``
+  with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``kill -9``
   of the daemon's main pid, is edttake gone before systemd restarts the daemon? The next
   connect runs ``initcam``, which would reset the channel under a leftover edttake.
 
@@ -400,6 +400,33 @@ does for KalAO's HNü 128, with the SDK's checks (EM gain limit, cold guard) in 
 Every command it sends was seen in the round 1 SDK logs, except the continuous start
 (``re -1``, camstack's) and the calibrated EM gain query. The alternative, Nuvu's
 ``nc_grab_serial`` plugin (SDK guide 7.1.2.4), is not in the 4.12.0 bundle.
+
+Serial driver results (2026-12-08 and 09)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All warm, cap on, shutter closed, light outlets off, no cooler attached, and EM gain never
+written. Each step was scripted with a 3 minute powered limit and temperature stops (FPGA
+58 °C, power supply 42 °C, heatsink 25 °C, CCD -25 °C); none was reached.
+
+- **a and b (bench, S1 to S3):** passed with the patched edttake. 491 fps at 0 and 1 ms,
+  100 fps at 10 ms; warm darks with bias 3508 to 3537 ADU and read noise about 11 ADU. The
+  stream's ``MFRATE`` read 510 to 520 meanwhile, so the rate comes from the frame counter.
+- **c1, stream through the daemon** (powered 52 s): connect in 6 to 14 s. From the frame
+  counter in ``streamstatus``: 505.6 fps at 0 ms, 102.2 at 10 ms, 508.0 at 1 ms (nominal
+  524.19). ``exposuretime`` and ``shutter`` were accepted while acquiring; the temperatures
+  answered while streaming. ``isstreaming false`` left the stream idle with an empty
+  ``streamingerror``; edttake logs one timeout then, since the camera stops first. ``safe``
+  completed warm and ``emgain`` read 1, so both round 1 findings are fixed. Last frame: mean
+  3523 ADU, standard deviation 11.2, peak 3574.
+- **c2, stop and kill** (powered 61 s): ``sight stop sgwfs_nuvu`` while streaming took
+  0.2 s, stopped edttake and kept ``nuvu_frame``, with no "exited by itself". ``sight
+  start`` reconnected in about 6.5 s. ``kill -9`` of the main pid (as ``hespy``; no sudo
+  needed): systemd killed edttake at once and restarted the daemon after 5.2 s, which
+  reconnected in about 8 s. Every connect stops the readout, zeroes the EM gain register and
+  closes the shutter, so the camera was idle (``isacquiring`` reads the camera's status).
+- **Temperatures without a cooler:** the CCD cools itself by 10 to 15 °C a minute toward its
+  stored -44.99 °C target. The electronics warm steadily: the FPGA rose about 8 °C a minute
+  (32.7 to 56.1 °C over 173 s in the longest bench step); the heatsink rose under 2 °C.
 
 Phase 3
 -------
@@ -584,15 +611,16 @@ Known issues and watch items
   daemon stopped on ``unknown key hardware.camera`` until this was done.
 - **Warm-up success is not proof of warmth.** ``warmupstatus`` compares the CCD with the
   safe shutdown temperature, and an unknown temperature never counts as safe.
-- **Dropped images are not counted** by the camera; compare edttake's ``MFRATE`` with
-  ``nominalframerate``.
+- **Dropped images are not counted** by the camera; compare the rate of the frame count in
+  ``streamstatus`` with ``nominalframerate``. edttake's ``MFRATE`` reads high (510 to 520
+  while 491 frames a second arrived). About 3 to 6% are lost with ``fv_once`` off.
 - **No frame guard.** Neither edttake nor the daemon checks frames for too much light;
   light phases depend on the operator and a stream reader.
 - **edttake outlives a daemon run by hand.** Under the unit, stopping or killing the daemon
   takes edttake down with it; run by hand in ``tmux``, kill a leftover edttake before
   starting the daemon again.
 - **SDK logs** of ``status.py`` and NuPixel go to ``~/.nuvu/Logs``; the daemon has none.
-- **Round 1 findings fixed by the serial driver, to confirm in Phase 2b:** the safe state
+- **Round 1 findings fixed by the serial driver, confirmed in Phase 2b:** the safe state
   reported "incomplete" on a warm camera (the calibrated EM gain minimum is refused above
   -30 °C; the driver now zeroes the raw register), and ``emgain`` read the SDK's cached 0
   (the driver reads the camera).
