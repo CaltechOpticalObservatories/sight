@@ -15,6 +15,11 @@ restarts it around the settings the camera refuses during an acquisition, report
 and removes it when asked or when the grabber dies. Exposure, waiting time, EM gain and
 shutter change while streaming.
 
+A health monitor reads the temperatures every monitor.temperature_period_s. One outside
+limits.temperatures makes the camera safe and trips the monitor: streaming and EM gain
+above its minimum are refused until healthreset finds every temperature inside its limits.
+It also measures the frame rate and the time since the last frame from the stream.
+
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
 
@@ -31,6 +36,7 @@ from enum import IntEnum, StrEnum
 from typing import Any, Final
 
 from nuvu_grabber import Grabber, GrabberSettings, grabber_shape
+from nuvu_health import CameraProbe, HealthMonitor, MonitorSettings, TemperatureLimits
 from nuvu_serial import (
     FRAME_BUFFER_BYTES_LINES,
     FRAME_DATA_REGION,
@@ -232,7 +238,7 @@ class Warmup:
         return False
 
 
-class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
+class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-instance-attributes
     """Daemon that owns the Nuvu camera and exposes it as libby keywords."""
 
     def __init__(self) -> None:
@@ -241,6 +247,10 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._camera: NuvuSerialCamera | None = None
         self._grabber: Grabber | None = None
         self._warmup: Warmup | None = None
+        self._monitor: HealthMonitor | None = None
+        # Held by every action that changes streaming, safety or the connection, so the
+        # monitor's trip never interleaves with a keyword request
+        self._control = threading.RLock()
         self._min_target_temp = MIN_TARGET_TEMP_C
         # The cold guard the config asks for; every connect restores it
         self._configured_cold_guard = True
@@ -260,6 +270,11 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         """The warm-up worker."""
         return _started(self._warmup, "warm-up")
 
+    @property
+    def monitor(self) -> HealthMonitor:
+        """The health monitor, built from the limits and monitor sections of the config."""
+        return _started(self._monitor, "health monitor")
+
     def on_start(self) -> None:
         """Build the driver from config, register keywords, then try to connect.
 
@@ -278,6 +293,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._grabber = Grabber(GrabberSettings.from_section(self.get_config("grabber") or {}),
                                 self.logger, on_failure=self._grabber_failed)
         self._warmup = Warmup(self._camera, self.logger)
+        self._monitor = self._build_monitor()
         self._register_daemon_keywords()
         self._register_identity_keywords()
         self._register_temperature_keywords()
@@ -286,16 +302,21 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         self._register_stream_keywords()
         self._register_streaming_keywords()
         self._register_warmup_keywords()
+        self._register_health_keywords()
 
         self._connect()
         if not self._connected():
             self.logger.warning("Camera not available; starting disconnected")
+        self.monitor.start()
 
     def on_stop(self) -> None:
         """Make the camera safe and close it; failures are logged, as nobody is left to ask.
 
         Streaming stops first; the frame stream stays for its readers.
         """
+        # Join the monitor first: a trip in progress holds the control lock _close takes
+        if self._monitor is not None:
+            self._monitor.stop()
         self._close()
         if self._grabber is not None:
             self._stop_grabber_quietly()
@@ -534,29 +555,32 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
             self._stop_streaming()
 
     def _start_streaming(self) -> None:
-        # Starting again would restart the camera's readout under a running grabber
-        if self.grabber.running:
-            return
-        _confirm(self._connected(), "stream: the daemon is not connected to it")
-        self._refuse_while_warming("stream")
-        camera = self.camera
-        _confirm(self._stop_acquisition(), "stop its earlier acquisition")
-        self.grabber.start(FRAME_SHAPE, (camera.board, camera.channel))
-        if not camera.start():
-            self._stop_grabber_quietly()
-            raise RuntimeError("camera did not start acquiring; see the daemon log")
-        # A grabber that died before the camera started missed its chance to stop it
-        if not self.grabber.running:
-            self._stop_acquisition()
-            raise RuntimeError(f"grabber stopped: {self.grabber.failure_reason()}")
-        self.logger.info("Streaming")
+        with self._control:
+            # Starting again would restart the camera's readout under a running grabber
+            if self.grabber.running:
+                return
+            _confirm(self._connected(), "stream: the daemon is not connected to it")
+            self._refuse_while_warming("stream")
+            self._refuse_while_tripped("stream")
+            camera = self.camera
+            _confirm(self._stop_acquisition(), "stop its earlier acquisition")
+            self.grabber.start(FRAME_SHAPE, (camera.board, camera.channel))
+            if not camera.start():
+                self._stop_grabber_quietly()
+                raise RuntimeError("camera did not start acquiring; see the daemon log")
+            # A grabber that died before the camera started missed its chance to stop it
+            if not self.grabber.running:
+                self._stop_acquisition()
+                raise RuntimeError(f"grabber stopped: {self.grabber.failure_reason()}")
+            self.logger.info("Streaming")
 
     def _stop_streaming(self) -> None:
         """Stop the camera's readout, which ends EM multiplication at once, then the grabber."""
-        stopped = not self._connected() or self._stop_acquisition()
-        self.grabber.stop()
-        _confirm(stopped, "stop acquiring")
-        self.logger.info("Streaming stopped")
+        with self._control:
+            stopped = not self._connected() or self._stop_acquisition()
+            self.grabber.stop()
+            _confirm(stopped, "stop acquiring")
+            self.logger.info("Streaming stopped")
 
     def _grabber_failed(self) -> None:
         # Called on the grabber's watcher thread; the camera would otherwise read out with
@@ -579,12 +603,15 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _apply(self, setter: Callable[..., bool], *args: Any, action: str) -> None:
         """Apply a setting the camera refuses during an acquisition, with streaming paused."""
-        with self._streaming_paused():
+        with self._control, self._streaming_paused():
             _confirm(setter(*args), action)
 
     def _set_em_gain(self, gain: int) -> None:
-        self._refuse_while_warming("change EM gain")
-        _confirm(self.camera.set_em_gain(gain), f"accept EM gain {gain}")
+        with self._control:
+            self._refuse_while_warming("change EM gain")
+            if gain > EM_GAIN_MINIMUM:
+                self._refuse_while_tripped("raise EM gain")
+            _confirm(self.camera.set_em_gain(gain), f"accept EM gain {gain}")
 
     def _register_warmup_keywords(self) -> None:
         registry = self.keyword_registry
@@ -597,6 +624,65 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
                         getter=lambda: self.warmup.status,
                         description="Warm-up: 'idle', 'warming: <temperatures>', 'ready to "
                                     "power off: <temperatures>' or 'failed: <reason>'.")
+
+    def _build_monitor(self) -> HealthMonitor:
+        probe = CameraProbe(connected=self._connected,
+                            temperatures=self.camera.get_temperatures,
+                            streaming=lambda: self.grabber.running,
+                            frame_count=self.grabber.stream.frame_count)
+        return HealthMonitor(probe,
+                             TemperatureLimits.from_section(
+                                 self.get_config("limits.temperatures")),
+                             MonitorSettings.from_section(self.get_config("monitor")),
+                             self._trip, self.logger)
+
+    def _register_health_keywords(self) -> None:
+        registry = self.keyword_registry
+        registry.string("health",
+                        getter=lambda: self.monitor.status,
+                        description="'ok', 'tripped: <reason>' after a temperature limit made "
+                                    "the camera safe, 'stalled: <time>' while streaming "
+                                    "without new frames, 'unknown: <why>' or 'failed: <why>'.")
+        registry.trigger("healthreset",
+                         action=self._reset_health,
+                         description="End a trip once every temperature reads inside "
+                                     "temperaturelimits; refused otherwise.")
+        registry.string("temperaturelimits",
+                        getter=lambda: str(self.monitor.limits),
+                        description="Temperature bounds per component, from the config; a "
+                                    "reading outside them makes the camera safe.")
+        registry.float("framerate",
+                       getter=self.monitor.frame_rate_hz,
+                       units="Hz",
+                       description="Frame rate measured from the stream's frame counter; 0 "
+                                   "while not streaming.")
+        registry.float("frameage",
+                       getter=self._frame_age,
+                       units="s",
+                       description="Time since the stream's last new frame, while streaming.")
+
+    def _frame_age(self) -> float:
+        age = self.monitor.frame_age_s()
+        if age is None:
+            raise RuntimeError("not streaming")
+        return age
+
+    def _trip(self, reason: str) -> None:
+        """Make the camera safe after a temperature limit; runs on the monitor's thread."""
+        with self._control:
+            failures = self._make_safe()
+        if failures:
+            self.logger.error("Camera not fully safe after the limit (%s): %s", reason,
+                              "; ".join(failures))
+
+    def _reset_health(self) -> None:
+        with self._control:
+            self.monitor.clear()
+
+    def _refuse_while_tripped(self, action: str) -> None:
+        if reason := self.monitor.tripped:
+            raise RuntimeError(f"cannot {action}: temperature limit tripped ({reason}); "
+                               "write healthreset once the temperatures are inside limits")
 
     def _start_warmup(self) -> None:
         _confirm(self._connected(), "warm up: the daemon is not connected to it")
@@ -617,20 +703,21 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         _confirm(self._connected(), "connect")
 
     def _connect(self) -> None:
-        # A new session watches no earlier warm-up
-        self.warmup.reset()
-        # Guards changed by keyword last only until the next connect
-        self.camera.em_gain_requires_cold = self._configured_cold_guard
-        port = (self.camera.board, self.camera.channel)
-        try:
-            # The lock keeps initcam off a channel another program is using
-            with ChannelLock(*port, LOCK_DIRECTORY):
-                self.grabber.set_up_board(port)
-        except (OSError, RuntimeError) as error:
-            self.logger.error("Camera not connected: %s", error)
-            return
-        # The driver logs the camera it connected to
-        self.camera.connect()
+        with self._control:
+            # A new session watches no earlier warm-up
+            self.warmup.reset()
+            # Guards changed by keyword last only until the next connect
+            self.camera.em_gain_requires_cold = self._configured_cold_guard
+            port = (self.camera.board, self.camera.channel)
+            try:
+                # The lock keeps initcam off a channel another program is using
+                with ChannelLock(*port, LOCK_DIRECTORY):
+                    self.grabber.set_up_board(port)
+            except (OSError, RuntimeError) as error:
+                self.logger.error("Camera not connected: %s", error)
+                return
+            # The driver logs the camera it connected to
+            self.camera.connect()
 
     def _safe(self) -> None:
         # Refuse rather than report success: a camera the daemon cannot reach may be unsafe
@@ -644,18 +731,19 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
         goes last: it may wait out a grab timeout, and a service stop must not run out of time
         before the camera is safe.
         """
-        if not self._connected():
-            return []
-        steps: tuple[tuple[str, Callable[[], bool]], ...] = (
-            ("stop the acquisition", self._stop_acquisition),
-            ("bring EM gain to its minimum", self._em_gain_to_minimum),
-            ("close the shutter", lambda: self.camera.set_shutter_mode(ShutterMode.CLOSE)),
-            ("stop the grabber", self._stop_grabber_quietly),
-        )
-        failures = [f"could not {action}" for action, step in steps if not step()]
-        for failure in failures:
-            self.logger.error("Safe state: %s", failure)
-        return failures
+        with self._control:
+            if not self._connected():
+                return []
+            steps: tuple[tuple[str, Callable[[], bool]], ...] = (
+                ("stop the acquisition", self._stop_acquisition),
+                ("bring EM gain to its minimum", self._em_gain_to_minimum),
+                ("close the shutter", lambda: self.camera.set_shutter_mode(ShutterMode.CLOSE)),
+                ("stop the grabber", self._stop_grabber_quietly),
+            )
+            failures = [f"could not {action}" for action, step in steps if not step()]
+            for failure in failures:
+                self.logger.error("Safe state: %s", failure)
+            return failures
 
     def _stop_grabber_quietly(self) -> bool:
         try:
@@ -675,15 +763,16 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method
 
     def _close(self) -> list[str]:
         """Make the camera safe, then close it; returns the failed steps."""
-        if not self._connected():
-            return []
-        failures = self._make_safe()
-        self.warmup.stop("disconnected")
-        self.camera.disconnect()
-        if self._connected():
-            failures.append("could not close the camera")
-            self.logger.error("Could not close the camera")
-        return failures
+        with self._control:
+            if not self._connected():
+                return []
+            failures = self._make_safe()
+            self.warmup.stop("disconnected")
+            self.camera.disconnect()
+            if self._connected():
+                failures.append("could not close the camera")
+                self.logger.error("Could not close the camera")
+            return failures
 
     def _shutdown(self) -> None:
         """Stop the daemon; on_stop makes the camera safe and closes it."""

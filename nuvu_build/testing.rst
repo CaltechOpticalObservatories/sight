@@ -100,6 +100,8 @@ power-up, so give it time:
      - ``emgain``, ``emgainlimit``, ``emgaincoldguard``, ``emgainmaxccdtemp``, ``analoggain``, ``analogoffset``
    * - Frames
      - ``isstreaming``, ``streamingerror``, ``isacquiring``, ``nominalframerate``, ``streamstatus``, ``streamcleanup``
+   * - Health
+     - ``health``, ``healthreset``, ``temperaturelimits``, ``framerate`` (measured), ``frameage``
 
 Exposure, waiting time, EM gain and shutter change while streaming. Readout mode, trigger
 mode, analog gain and offset stop the acquisition and the grabber, apply the change and
@@ -176,6 +178,9 @@ What enforces them
    * - Warm-up
      - daemon; ``warmup``, ``warmupstatus``
      - Stops streaming, makes the camera safe, sets a -55 °C target, and says ready only when the CCD is at or above the safe shutdown temperature; cooling, EM gain and streaming are refused meanwhile. Gives up after 30 minutes
+   * - Temperature limits
+     - daemon; ``health``, ``healthreset``, ``temperaturelimits``
+     - Temperatures read every ``monitor.temperature_period_s`` (10 s). One outside ``limits.temperatures`` makes the camera safe and trips ``health``; streaming and EM gain above minimum are refused until ``healthreset`` finds every reading inside. A reconnect keeps the trip; a daemon restart clears it
    * - Safe state
      - daemon; ``safe``, ``isconnected false``, stop
      - Acquisition and grabber stopped, EM gain at minimum, shutter closed; every step runs and failures are reported

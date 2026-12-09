@@ -168,6 +168,16 @@ class StreamFile:
             return f"idle: {contents}, no writer"
         return f"ok: {contents}, written by pid {writer}"
 
+    def frame_count(self) -> int | None:
+        """The stream's frame counter (cnt0), or None without a readable stream."""
+        if self._library is None or self.misplaced:
+            return None
+        try:
+            metadata = read_metadata(self._library, self.name)
+        except StreamError:
+            return None
+        return None if metadata is None else int(metadata.cnt0)
+
     def fits(self, shape: Shape) -> bool:
         """True if the grabber can reuse the stream for frames of shape.
 
