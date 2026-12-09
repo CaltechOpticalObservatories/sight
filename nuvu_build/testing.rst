@@ -455,6 +455,15 @@ Phase 4
 While streaming at gain 1:
 
 - ``readoutmode 2``, then ``1``: the grabber restarts each time.
+- **20 MHz readout:** ``readoutmode 4``, ``5`` and ``6`` in turn, then back to ``1``. For each,
+  record ``readouttime``, ``nominalframerate`` and the rate of the frame count in
+  ``streamstatus``, and check that ``emgain`` still reads 1 (a mode load resets the gains
+  and offset). The driver applies mode 1's sequencer uploads (the 128x134 line readout,
+  recorded from the SDK) after every load; that the SDK sends the same for these modes is
+  unchecked, so also check that a frame is 128x134 with its mean near bias and no stripes.
+  Full frame at 20 MHz is estimated at about 1 kHz against the 1.8 kHz of RID 53;
+  subwindow, cropped-sensor mode and binning, which would close the gap, need sequencer
+  values from Nuvu.
 - An exposure the camera refuses: the reply says why; streaming continues.
 - ``streamcleanup``: streaming stops and ``streamstatus`` says missing; ``isstreaming true``
   makes a fresh stream.
