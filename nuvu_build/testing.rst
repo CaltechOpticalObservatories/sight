@@ -127,9 +127,12 @@ Safety rules
 4.  **The camera starts cooling as soon as it is powered**, toward its stored target
     (-44.99 °C). A connect writes no temperature (the SDK set -60 °C on every connect; the
     serial driver does not): only ``targettemp`` changes the target. Until Phase 5, keep each power-on under
-    about 4 minutes with at least 5 minutes off, and read the CCD before every power-off.
-    Measured: CCD about 12 °C/min in the first minute, about 4 °C/min after 4 minutes;
-    FPGA +18 °C in 4 minutes and still rising. ``warmup`` while warm sets the target to
+    3 minutes with at least 5 minutes off, and read the CCD before every power-off. With no
+    cooler attached, end the step (``safe``, ``isconnected false``, outlet 5 off) if the
+    FPGA passes 58 °C, the power supply 42 °C or the heatsink 25 °C: working limits just
+    above the hottest readings of 2026-12-08, not Nuvu's. Measured: CCD about 12 °C/min in
+    the first minute, about 4 °C/min after 4 minutes; FPGA +18 °C in 4 minutes idle and
+    +23 °C in 3 minutes streaming, still rising. ``warmup`` while warm sets the target to
     -55 °C, so the camera keeps cooling if left powered.
 5.  **One process owns the camera.** The daemon holds the channel lock
     ``/run/lock/nuvu_pdv0_0.lock`` while connected; ``status.py`` and the bench tools take it
@@ -250,11 +253,11 @@ Test phases
      - Passed 2026-12-09 with the serial driver and the patched edttake (``README.rst``, section 5); see `Serial driver results (2026-12-08 and 09)`_. Round 1 blocked 2026-12-04
    * - 3. Dark frames, warm
      - See `Phase 3`_
-     - Gain 1; cap on
+     - Gain 1; cap on; under 3 min per power-on
      - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 4. Edge cases
      - See `Phase 4`_
-     - Gain 1; cap on
+     - Gain 1; cap on; under 3 min per power-on
      - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 5. Mild cooling
      - See `Phase 5`_
@@ -361,7 +364,7 @@ c. **Through the daemon:**
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus             # ok: 128x134 uint16, frames rising
    libby show sgwfs.nuvu.isacquiring              # true
-   libby show sgwfs.nuvu.nominalframerate         # compare with MFRATE in the stream
+   libby show sgwfs.nuvu.nominalframerate         # compare with the frame count's rate
    libby modify sgwfs.nuvu.safe 1                 # completes warm (round 1 reported incomplete)
    libby show sgwfs.nuvu.emgain                   # 1
    sight logs sgwfs_nuvu                          # edttake's own output: timeouts, misses
@@ -369,7 +372,8 @@ c. **Through the daemon:**
 Settle, and record in the session log:
 
 - Do ``ccdtemp`` and the other keywords answer while streaming?
-- Are ``exposuretime``, ``emgain`` and ``shutter`` accepted while acquiring?
+- Are ``exposuretime`` and ``shutter`` accepted while acquiring? (``emgain`` waits for a
+  cold camera, Phase 7.)
 - While streaming: does ``sight stop sgwfs_nuvu`` leave ``nuvu_frame`` in ``/milk/shm``,
   with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``kill -9``
   of the daemon's main pid, is edttake gone before systemd restarts the daemon? The next
@@ -437,10 +441,11 @@ Phase 3
    libby modify sgwfs.nuvu.exposuretime 1          # then 10, 100, 1000 ms, while streaming
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus              # frame count rising
-   libby modify sgwfs.nuvu.emgain 2                # refused: CCD too warm
    libby modify sgwfs.nuvu.isstreaming false
 
-Compare ``MFRATE`` in the stream with ``nominalframerate``. A MILK reader
+Compare the rate of the frame count in ``streamstatus`` with ``nominalframerate``
+(``MFRATE`` reads high, see `Known issues and watch items`_). EM gain is not written while
+warm, not even to see it refused; the daemon's tests cover the cold guard. A MILK reader
 (``milk-streamCTRL`` or ``ImageStreamIO``) on ``nuvu_frame`` should see the frame counter
 advance and dark frames near bias.
 
