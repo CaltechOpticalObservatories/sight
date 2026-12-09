@@ -139,6 +139,7 @@ class RoutineRunner:
     def __init__(self, logger: logging.Logger) -> None:
         self._logger = logger
         self._thread: threading.Thread | None = None
+        self._routine: Routine | None = None
         # Held while starting or stopping, so a second stop waits for the first to finish
         self._control = threading.Lock()
         self._stopping = threading.Event()
@@ -167,19 +168,22 @@ class RoutineRunner:
                 raise RuntimeError(f"a routine is running ({self._status}); stop it first")
             self._stopping.clear()
             self._status = f"running {routine.name}: step 0 of {len(routine.steps)}"
+            self._routine = routine
             self._thread = threading.Thread(target=self._run, args=(routine, step, finish),
                                             name=f"bmc-{routine.name}", daemon=True)
             self._thread.start()
 
-    def stop(self, why: str, *, return_to_bias: bool) -> None:
-        """Stop the routine between steps and wait until it has finished, if one runs."""
+    def stop(self, why: str, *, return_to_bias: bool) -> Routine | None:
+        """Stop the routine between steps and wait until it has finished, if one runs;
+        return the routine stopped, or None."""
         with self._control:
             thread = self._thread
             if thread is None or not thread.is_alive():
-                return
+                return None
             self._stop_request = (why, return_to_bias)
             self._stopping.set()
             thread.join()
+            return self._routine
 
     def _run(self, routine: Routine, step: Step, finish: Finish) -> None:
         ending, return_to_bias = self._send_steps(routine, step)

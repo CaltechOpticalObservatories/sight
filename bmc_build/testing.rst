@@ -136,9 +136,10 @@ with SIGTERM on its PID:
        "exec ~/bmc_round/venv/bin/python daemons/sgdm/bmc -c ~/bmc_round/sgdm_bmc_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
    kill -TERM "$(tmux -L bmc display -p -t daemon '#{pane_pid}')"
 
-Never stop it by killing tmux or closing its terminal: a hangup kills the daemon before it
-ramps to zero and closes the card (Known issues). Do not pipe its output through ``tee``
-either; Ctrl-C ends ``tee`` first and the shutdown lines are lost.
+Stop it with SIGTERM as above. A hangup (its terminal or tmux server closing) also ramps to
+zero and closes the card since Sight treats SIGHUP like SIGTERM; in Round A it did not. Do
+not pipe its output through ``tee``; Ctrl-C ends ``tee`` first and the shutdown lines are
+lost.
 
 ``scripts/daemon_check.py -c CONFIG`` runs each step. It reads the guard, ramp, soft limits
 and bias from the daemon's keywords and predicts with the daemon's own shape and guard
@@ -212,8 +213,9 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
      - The same image back
    * - 9. Service, crash
      - ``sight deploy sgdm_bmc``; ``sight stop`` at ``inst``; ``kill -9`` at ``inst``, then
-       ``dc state``, ``dc send restore``, ``dc send zero``; ``kill -9``, box power cycle,
-       start, with a small shape held (actuator 309 at 0.05)
+       ``dc state`` (``unconfirmed``, commands refused), ``kw modify sgdm.bmc.held saved``,
+       ``dc send restore``, ``dc send zero``; ``kill -9`` with actuator 309 at 0.05, box
+       power cycle, start, ``kw modify sgdm.bmc.held zero``
      - What the box holds after each restart, before any command
    * - 10. Handoff
      - With the daemon at zero, ``run.sh connect_check.py --hardware --cycles 1``; then
@@ -361,19 +363,12 @@ Known issues
 * **Map loading cannot be rehearsed:** the dummy driver loads no map.
 * **The SDK zeroes on close** and on Python exit. The daemon records the shape held at each
   close as ``restore_point.npy``, and ``restore`` ramps back to it in the next session.
-* **A hangup kills a hand-run daemon** without its closing ramp: libby handles SIGINT and
-  SIGTERM only, so closing its terminal or killing its tmux server leaves the card open
-  and the mirror holding its shape. The service is not affected (systemd stops with
-  SIGTERM).
-* **A disconnect in the middle of a routine** records the routine's current frame as the
-  restore point, not its bias.
-* **After a crash the daemon assumes the box still holds the saved command.** If the box
-  was power-cycled between the crash and the restart, it is at zero instead and the first
-  ramp starts from the wrong shape. Until that is handled, clear the driver's saved last
-  command before starting the daemon over a box that was power-cycled after a crash.
-* **Small gaps:** ``lastcommand`` is empty while released, ``takeover`` writes no history
-  entry, a saved shape's record lacks the command's note, refusals are not logged, and
-  after a crash the driver's connect line still says the mirror was zeroed.
+* **After a crash the operator says what the box holds.** The box keeps the last shape, or
+  is at zero if it was power-cycled since, and BMC has no readback; the daemon refuses
+  commands and readbacks until ``held`` is written (``saved`` or ``zero``). A stop before that closes
+  without the ramp to zero, and the next start asks again.
+* **After a crash the driver's connect line says zeroed:** the driver cannot tell a crash
+  from a clean close, so the daemon's warning that follows it is the one to read.
 * **A failed PCIe open can leave the card's device node open** until the process exits;
   the driver never closes after a failed open, since that crashes (``README.rst``,
   section 3).

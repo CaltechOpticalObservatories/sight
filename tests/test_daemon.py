@@ -1,7 +1,9 @@
 """Tests for the SIGHT broker URL and the shared daemon base classes."""
+import signal
 from types import SimpleNamespace
 
 import pytest
+from libby.daemon import LibbyDaemon
 
 from sight import daemon
 from sight.driverdaemon import SightDriverDaemon
@@ -57,6 +59,20 @@ def test_configured_url_wins():
     """A rabbitmq_url in the config overrides the default broker."""
     built = daemon.SightDaemon.from_config({"peer_id": "x", "rabbitmq_url": "amqp://bench"})
     assert built.config_rabbitmq_url() == "amqp://bench"
+
+
+def test_hangup_stops_cleanly(monkeypatch):
+    """SIGHUP requests a stop like SIGTERM, so on_stop still runs."""
+    handlers = {}
+    monkeypatch.setattr(signal, "signal",
+                        lambda signum, handler: handlers.update({signum: handler}))
+    monkeypatch.setattr(LibbyDaemon, "serve", lambda self: None)
+    built = daemon.SightDaemon.from_config({"peer_id": "x"})
+    stopped = SimpleNamespace(called=False)
+    monkeypatch.setattr(built, "request_stop", lambda: setattr(stopped, "called", True))
+    built.serve()
+    handlers[signal.SIGHUP](signal.SIGHUP, None)
+    assert stopped.called
 
 
 class FakeController:
