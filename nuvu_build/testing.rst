@@ -18,10 +18,10 @@ installation. Building the host side is in
 
 .. warning::
 
-   **Streaming has not run on hardware yet.** Start it only in `Phase 2b`_, step by step.
-   Round 1 (2026-12-04) showed that the SDK, opened through its EDT plugin, holds the
-   channel's DMA buffers, so edttake could not take frames; the daemon has used no SDK
-   since.
+   **Streaming has run through the daemon only warm, with EM gain at its minimum** (Phase
+   2b, 2026-12-09). Take every later phase step by step. Round 1 (2026-12-04) showed that the
+   SDK, opened through its EDT plugin, holds the channel's DMA buffers, so edttake could not
+   take frames; the daemon has used no SDK since.
 
 At a glance
 ===========
@@ -127,9 +127,12 @@ Safety rules
 4.  **The camera starts cooling as soon as it is powered**, toward its stored target
     (-44.99 °C). A connect writes no temperature (the SDK set -60 °C on every connect; the
     serial driver does not): only ``targettemp`` changes the target. Until Phase 5, keep each power-on under
-    about 4 minutes with at least 5 minutes off, and read the CCD before every power-off.
-    Measured: CCD about 12 °C/min in the first minute, about 4 °C/min after 4 minutes;
-    FPGA +18 °C in 4 minutes and still rising. ``warmup`` while warm sets the target to
+    3 minutes with at least 5 minutes off, and read the CCD before every power-off. With no
+    cooler attached, end the step (``safe``, ``isconnected false``, outlet 5 off) if the
+    FPGA passes 58 °C, the power supply 42 °C or the heatsink 25 °C: working limits just
+    above the hottest readings of 2026-12-08, not Nuvu's. Measured: CCD about 12 °C/min in
+    the first minute, about 4 °C/min after 4 minutes; FPGA +18 °C in 4 minutes idle and
+    +23 °C in 3 minutes streaming, still rising. ``warmup`` while warm sets the target to
     -55 °C, so the camera keeps cooling if left powered.
 5.  **One process owns the camera.** The daemon holds the channel lock
     ``/run/lock/nuvu_pdv0_0.lock`` while connected; ``status.py`` and the bench tools take it
@@ -247,15 +250,15 @@ Test phases
    * - 2b. Grabber
      - See `Phase 2b`_
      - Gain 1; cap on; under 4 min
-     - Round 1 blocked 2026-12-04 (the SDK's EDT plugin and edttake cannot share the channel); next with the serial driver
+     - Passed 2026-12-09 with the serial driver and the patched edttake (``README.rst``, section 5); see `Serial driver results (2026-12-08 and 09)`_. Round 1 blocked 2026-12-04
    * - 3. Dark frames, warm
      - See `Phase 3`_
-     - Gain 1; cap on
-     - Passed 2026-11-03 with the bring-up scripts; through the daemon waits for Phase 2b
+     - Gain 1; cap on; under 3 min per power-on
+     - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 4. Edge cases
      - See `Phase 4`_
-     - Gain 1; cap on
-     - Passed 2026-11-03 with the bring-up scripts; through the daemon waits for Phase 2b
+     - Gain 1; cap on; under 3 min per power-on
+     - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 5. Mild cooling
      - See `Phase 5`_
      - Target ≥ -20 °C; gain 1
@@ -349,7 +352,8 @@ a. **Serial, daemon stopped:** the driver's bench round (S1): ``initcam`` with t
    read-only queries with checksums, ``connect()`` timing and readout time (1.907712 ms),
    target unchanged, a second process refused by the lock, ``prepare_shutdown()``.
 b. **edttake plus serial, daemon stopped** (S2, S3): shutter closed, ``re -1``, frames of
-   128x134 rising at about 524 Hz, ``ss`` while streaming, ``abort``; darks as Phase 3.
+   128x134 rising at about 490 Hz (the camera reads at 524 Hz; with ``fv_once`` off the
+   board misses about 6%), ``ss`` while streaming, ``abort``; darks as Phase 3.
 c. **Through the daemon:**
 
 .. code-block:: bash
@@ -360,7 +364,7 @@ c. **Through the daemon:**
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus             # ok: 128x134 uint16, frames rising
    libby show sgwfs.nuvu.isacquiring              # true
-   libby show sgwfs.nuvu.nominalframerate         # compare with MFRATE in the stream
+   libby show sgwfs.nuvu.nominalframerate         # compare with the frame count's rate
    libby modify sgwfs.nuvu.safe 1                 # completes warm (round 1 reported incomplete)
    libby show sgwfs.nuvu.emgain                   # 1
    sight logs sgwfs_nuvu                          # edttake's own output: timeouts, misses
@@ -368,9 +372,10 @@ c. **Through the daemon:**
 Settle, and record in the session log:
 
 - Do ``ccdtemp`` and the other keywords answer while streaming?
-- Are ``exposuretime``, ``emgain`` and ``shutter`` accepted while acquiring?
+- Are ``exposuretime`` and ``shutter`` accepted while acquiring? (``emgain`` waits for a
+  cold camera, Phase 7.)
 - While streaming: does ``sight stop sgwfs_nuvu`` leave ``nuvu_frame`` in ``/milk/shm``,
-  with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``sudo kill -9``
+  with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``kill -9``
   of the daemon's main pid, is edttake gone before systemd restarts the daemon? The next
   connect runs ``initcam``, which would reset the channel under a leftover edttake.
 
@@ -400,6 +405,33 @@ Every command it sends was seen in the round 1 SDK logs, except the continuous s
 (``re -1``, camstack's) and the calibrated EM gain query. The alternative, Nuvu's
 ``nc_grab_serial`` plugin (SDK guide 7.1.2.4), is not in the 4.12.0 bundle.
 
+Serial driver results (2026-12-08 and 09)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All warm, cap on, shutter closed, light outlets off, no cooler attached, and EM gain never
+written. Each step was scripted with a 3 minute powered limit and temperature stops (FPGA
+58 °C, power supply 42 °C, heatsink 25 °C, CCD -25 °C); none was reached.
+
+- **a and b (bench, S1 to S3):** passed with the patched edttake. 491 fps at 0 and 1 ms,
+  100 fps at 10 ms; warm darks with bias 3508 to 3537 ADU and read noise about 11 ADU. The
+  stream's ``MFRATE`` read 510 to 520 meanwhile, so the rate comes from the frame counter.
+- **c1, stream through the daemon** (powered 52 s): connect in 6 to 14 s. From the frame
+  counter in ``streamstatus``: 505.6 fps at 0 ms, 102.2 at 10 ms, 508.0 at 1 ms (nominal
+  524.19). ``exposuretime`` and ``shutter`` were accepted while acquiring; the temperatures
+  answered while streaming. ``isstreaming false`` left the stream idle with an empty
+  ``streamingerror``; edttake logs one timeout then, since the camera stops first. ``safe``
+  completed warm and ``emgain`` read 1, so both round 1 findings are fixed. Last frame: mean
+  3523 ADU, standard deviation 11.2, peak 3574.
+- **c2, stop and kill** (powered 61 s): ``sight stop sgwfs_nuvu`` while streaming took
+  0.2 s, stopped edttake and kept ``nuvu_frame``, with no "exited by itself". ``sight
+  start`` reconnected in about 6.5 s. ``kill -9`` of the main pid (as ``hespy``; no sudo
+  needed): systemd killed edttake at once and restarted the daemon after 5.2 s, which
+  reconnected in about 8 s. Every connect stops the readout, zeroes the EM gain register and
+  closes the shutter, so the camera was idle (``isacquiring`` reads the camera's status).
+- **Temperatures without a cooler:** the CCD cools itself by 10 to 15 °C a minute toward its
+  stored -44.99 °C target. The electronics warm steadily: the FPGA rose about 8 °C a minute
+  (32.7 to 56.1 °C over 173 s in the longest bench step); the heatsink rose under 2 °C.
+
 Phase 3
 -------
 
@@ -409,10 +441,11 @@ Phase 3
    libby modify sgwfs.nuvu.exposuretime 1          # then 10, 100, 1000 ms, while streaming
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus              # frame count rising
-   libby modify sgwfs.nuvu.emgain 2                # refused: CCD too warm
    libby modify sgwfs.nuvu.isstreaming false
 
-Compare ``MFRATE`` in the stream with ``nominalframerate``. A MILK reader
+Compare the rate of the frame count in ``streamstatus`` with ``nominalframerate``
+(``MFRATE`` reads high, see `Known issues and watch items`_). EM gain is not written while
+warm, not even to see it refused; the daemon's tests cover the cold guard. A MILK reader
 (``milk-streamCTRL`` or ``ImageStreamIO``) on ``nuvu_frame`` should see the frame counter
 advance and dark frames near bias.
 
@@ -422,6 +455,15 @@ Phase 4
 While streaming at gain 1:
 
 - ``readoutmode 2``, then ``1``: the grabber restarts each time.
+- **20 MHz readout:** ``readoutmode 4``, ``5`` and ``6`` in turn, then back to ``1``. For each,
+  record ``readouttime``, ``nominalframerate`` and the rate of the frame count in
+  ``streamstatus``, and check that ``emgain`` still reads 1 (a mode load resets the gains
+  and offset). The driver applies mode 1's sequencer uploads (the 128x134 line readout,
+  recorded from the SDK) after every load; that the SDK sends the same for these modes is
+  unchecked, so also check that a frame is 128x134 with its mean near bias and no stripes.
+  Full frame at 20 MHz is estimated at about 1 kHz against the 1.8 kHz of RID 53;
+  subwindow, cropped-sensor mode and binning, which would close the gap, need sequencer
+  values from Nuvu.
 - An exposure the camera refuses: the reply says why; streaming continues.
 - ``streamcleanup``: streaming stops and ``streamstatus`` says missing; ``isstreaming true``
   makes a fresh stream.
@@ -468,6 +510,7 @@ Before a session
    git -C /opt/sight/app log -1 --oneline     # the code under test
    git -C /opt/sight/app/src/sight/driver/nuvu log -1 --oneline
    cat /opt/edttake/bin/hwacq-edttake.source   # the edttake under test
+   diff /opt/sight/app/config/sgwfs/sgwfs_nuvu.yaml /etc/sight/sgwfs_nuvu.yaml   # none
    sight status sgwfs_nuvu
    libby list sgwfs.%                         # the broker answers
    ip -4 addr show enp100s0                   # 192.168.1.10/24 (for the PDU)
@@ -575,17 +618,23 @@ Known issues and watch items
 - **EDT stress test:** one hang in 150 runs on a channel 1+2 pair, no kernel errors. Rerun
   ``tools/stress_events.sh`` before relying on the board under load.
 - **PDU address on ``enp100s0``** is not persistent (see `Camera power`_).
+- **A deployed config is not refreshed.** ``install.sh`` updates the code and the venv,
+  not ``/etc/sight``, and ``sight deploy`` keeps a deployed config that differs from the
+  repo. After a change to the config's keys, run ``sight deploy --force sgwfs_nuvu``; it
+  replaces this host's values too, so keep them in the repo config. On 2026-12-08 the
+  daemon stopped on ``unknown key hardware.camera`` until this was done.
 - **Warm-up success is not proof of warmth.** ``warmupstatus`` compares the CCD with the
   safe shutdown temperature, and an unknown temperature never counts as safe.
-- **Dropped images are not counted** by the camera; compare edttake's ``MFRATE`` with
-  ``nominalframerate``.
+- **Dropped images are not counted** by the camera; compare the rate of the frame count in
+  ``streamstatus`` with ``nominalframerate``. edttake's ``MFRATE`` reads high (510 to 520
+  while 491 frames a second arrived). About 3 to 6% are lost with ``fv_once`` off.
 - **No frame guard.** Neither edttake nor the daemon checks frames for too much light;
   light phases depend on the operator and a stream reader.
 - **edttake outlives a daemon run by hand.** Under the unit, stopping or killing the daemon
   takes edttake down with it; run by hand in ``tmux``, kill a leftover edttake before
   starting the daemon again.
 - **SDK logs** of ``status.py`` and NuPixel go to ``~/.nuvu/Logs``; the daemon has none.
-- **Round 1 findings fixed by the serial driver, to confirm in Phase 2b:** the safe state
+- **Round 1 findings fixed by the serial driver, confirmed in Phase 2b:** the safe state
   reported "incomplete" on a warm camera (the calibrated EM gain minimum is refused above
   -30 °C; the driver now zeroes the raw register), and ``emgain`` read the SDK's cached 0
   (the driver reads the camera).
