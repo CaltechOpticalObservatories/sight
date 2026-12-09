@@ -24,6 +24,7 @@ FAST_PERIOD_S = 0.01
 FPGA_LIMIT_C = 50.0
 HOT_FPGA_C = 60.0
 COOL_FPGA_C = 40.0
+TRIP_TARGET_C = 20.0
 READINGS = {Temperature.CCD: 10.0, Temperature.CONTROLLER: 24.0,
             Temperature.POWER_SUPPLY: 26.0, Temperature.FPGA: 38.0, Temperature.HEATSINK: 21.0}
 LOGGER = logging.getLogger(__name__)
@@ -92,6 +93,10 @@ def test_frame_counter() -> None:
     assert (counter.rate_hz, counter.age_s(11.0)) == (500.0, 0.0)
     counter.sample(600, 12.0)
     assert (counter.rate_hz, counter.age_s(13.0)) == (0.0, 2.0)
+    counter.sample(700, 12.0)
+    assert counter.rate_hz == 0.0
+    counter.sample(800, 13.0)
+    assert counter.rate_hz == 200.0
     counter.sample(3, 14.0)
     assert (counter.rate_hz, counter.age_s(14.0)) == (0.0, 0.0)
     counter.sample(None, 15.0)
@@ -202,8 +207,10 @@ def test_stall_and_rate(monitor: HealthMonitor, fake_probe: FakeProbe,
     fake_probe.streaming = True
     fake_probe.count = 10
     wait_for(lambda: monitor.frame_age_s() is not None, "a first frame sample")
-    _advance(clock, 1.0)
+    # Count first: a sample between the two lines would otherwise see the old count at the
+    # new time, and no later sample would move the hand-held clock again
     fake_probe.count = 510
+    _advance(clock, 1.0)
     wait_for(lambda: monitor.frame_rate_hz() > 0, "a frame rate")
     assert monitor.frame_rate_hz() == pytest.approx(500.0)
     _advance(clock, 2.0)
@@ -235,7 +242,8 @@ def test_stopped_thread_is_reported(fake_probe: FakeProbe) -> None:
 def hot_config(nuvu_config: dict[str, Any]) -> dict[str, Any]:
     """The test config with an FPGA limit and a monitor checking every few milliseconds."""
     return {**nuvu_config,
-            "limits": {"temperatures": {"fpga": {"max": FPGA_LIMIT_C}}},
+            "limits": {"temperatures": {"fpga": {"max": FPGA_LIMIT_C}},
+                       "trip_target_temp": TRIP_TARGET_C},
             "monitor": {"temperature_period_s": FAST_PERIOD_S}}
 
 
@@ -311,9 +319,43 @@ def test_trip_outlasts_a_reconnect(watched: Started, fake_camera: FakeCamera) ->
     assert str(get(kws["health"])).startswith("tripped")
 
 
+def test_trip_aims_the_camera_warm(watched: Started, fake_camera: FakeCamera) -> None:
+    """A trip raises the target to the trip target; colder targets wait for healthreset."""
+    _, kws = watched
+    assert get(kws["triptargettemp"]) == TRIP_TARGET_C
+    fake_camera.target = -60.0
+    _heat(fake_camera, kws)
+    wait_for(lambda: fake_camera.target == TRIP_TARGET_C, "the warm target")
+    reply = put(kws["targettemp"], -40.0)
+    assert not reply["ok"] and f"set a target below {TRIP_TARGET_C} C" in reply["error"]
+    assert put(kws["targettemp"], TRIP_TARGET_C + 5)["ok"]
+    fake_camera.temperatures[Temperature.FPGA] = COOL_FPGA_C
+    assert put(kws["healthreset"], True)["ok"]
+    assert put(kws["targettemp"], -40.0)["ok"]
+
+
+def test_trip_keeps_a_warmer_target(watched: Started, fake_camera: FakeCamera) -> None:
+    """A target already warmer than the trip target stays."""
+    _, kws = watched
+    fake_camera.target = TRIP_TARGET_C + 10
+    _heat(fake_camera, kws)
+    assert fake_camera.target == TRIP_TARGET_C + 10
+    assert not [command for command in fake_camera.sent if command.startswith("tsp")]
+
+
+def test_trip_target_defaults_to_the_warmup_target(started: Started) -> None:
+    """Without limits.trip_target_temp a trip aims at the camera's warm-up target."""
+    daemon, kws = started
+    assert get(kws["triptargettemp"]) == daemon.camera.warmup_target_temp
+
+
 @pytest.mark.parametrize(("section", "error", "match"), [
     ({"limits": {"temperatures": {"gpu": {"max": 1}}}}, ValueError, "unknown component"),
     ({"monitor": {"stall_s": -1}}, ValueError, "monitor.stall_s must be positive"),
+    ({"limits": {"trip_target_temp": "warm"}}, TypeError, "trip_target_temp must be a number"),
+    ({"limits": {"trip_target_temp": -70}}, ValueError, "below limits.min_target_temp"),
+    ({"limits": {"temperatures": {"ccd": {"min": -25}}, "trip_target_temp": -30}},
+     ValueError, "must be above the ccd minimum -25.0 C"),
 ])
 def test_bad_health_config_stops_start(make_daemon: Callable[[dict[str, Any]], Any],
                                        nuvu_config: dict[str, Any], section: dict[str, Any],

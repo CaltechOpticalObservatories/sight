@@ -101,7 +101,7 @@ power-up, so give it time:
    * - Frames
      - ``isstreaming``, ``streamingerror``, ``isacquiring``, ``nominalframerate``, ``streamstatus``, ``streamcleanup``
    * - Health
-     - ``health``, ``healthreset``, ``temperaturelimits``, ``framerate`` (measured), ``frameage``
+     - ``health``, ``healthreset``, ``temperaturelimits``, ``triptargettemp``, ``framerate`` (measured), ``frameage``
 
 Exposure, waiting time, EM gain and shutter change while streaming. Readout mode, trigger
 mode, analog gain and offset stop the acquisition and the grabber, apply the change and
@@ -179,8 +179,8 @@ What enforces them
      - daemon; ``warmup``, ``warmupstatus``
      - Stops streaming, makes the camera safe, sets a -55 °C target, and says ready only when the CCD is at or above the safe shutdown temperature; cooling, EM gain and streaming are refused meanwhile. Gives up after 30 minutes
    * - Temperature limits
-     - daemon; ``health``, ``healthreset``, ``temperaturelimits``
-     - Temperatures read every ``monitor.temperature_period_s`` (10 s). One outside ``limits.temperatures`` makes the camera safe and trips ``health``; streaming and EM gain above minimum are refused until ``healthreset`` finds every reading inside. A reconnect keeps the trip; a daemon restart clears it
+     - daemon; ``health``, ``healthreset``, ``temperaturelimits``, ``triptargettemp``
+     - Temperatures read every ``monitor.temperature_period_s`` (10 s). One outside ``limits.temperatures`` makes the camera safe, raises the target to ``triptargettemp`` (``limits.trip_target_temp``) unless it is already warmer, and trips ``health``; streaming, EM gain above minimum and a colder target are refused until ``healthreset`` finds every reading inside. A reconnect keeps the trip; a daemon restart clears it
    * - Safe state
      - daemon; ``safe``, ``isconnected false``, stop
      - Acquisition and grabber stopped, EM gain at minimum, shutter closed; every step runs and failures are reported
@@ -264,6 +264,10 @@ Test phases
      - See `Phase 4`_
      - Gain 1; cap on; under 3 min per power-on
      - Passed 2026-11-03 with the bring-up scripts; through the daemon next
+   * - 4b. Health trip
+     - See `Phase 4b`_
+     - Gain 1; cap on; under 3 min per power-on
+     - Not started; needs the health monitor deployed
    * - 5. Mild cooling
      - See `Phase 5`_
      - Target ≥ -20 °C; gain 1
@@ -478,6 +482,58 @@ While streaming at gain 1:
   within 5 s and it reconnects; the camera is idle until streaming is started again.
 - Outlet 5 off while streaming (bench operator's go): note what edttake, ``streamingerror``
   and the log say; then ``isconnected false``.
+
+Phase 4b
+--------
+
+A trip forced by a limit set under a reading, so nothing is heated. The daemon reads its
+config at start, so the lowered limit goes into the live config for this one power-on and
+comes back from the deployed copy afterwards (``sudo``). Camera off to begin. The heatsink
+read 21.8 to 22.4 °C in the Phase 2b runs, so a 15 °C maximum trips on the first check after
+connecting; if Phase 4 reads it lower, set the maximum a few degrees under that.
+
+.. code-block:: bash
+
+   sudo sed -i -e 's/heatsink: {max: 25.0}/heatsink: {max: 15.0}/' \
+       -e 's/temperature_period_s: 10.0/temperature_period_s: 30.0/' /etc/sight/sgwfs_nuvu.yaml
+   sight restart sgwfs_nuvu
+   libby show sgwfs.nuvu.temperaturelimits        # ... heatsink max 15.0
+   libby show sgwfs.nuvu.health                   # unknown: not connected
+
+Power on (bench operator's go). The check runs every 30 s, so start streaming at once
+after connecting; a trip that comes first still counts, without the streaming checks.
+
+.. code-block:: bash
+
+   libby modify --timeout 60 sgwfs.nuvu.isconnected true
+   libby modify sgwfs.nuvu.shutter close
+   libby modify sgwfs.nuvu.isstreaming true
+   libby show sgwfs.nuvu.framerate                # about 505, as the frame count's rate
+   libby show sgwfs.nuvu.frameage                 # under 1 s
+   libby show sgwfs.nuvu.health                   # within 30 s: tripped: heatsink ... above 15.0 C
+
+Then, with the trip in place:
+
+.. code-block:: bash
+
+   libby show sgwfs.nuvu.isstreaming              # false
+   libby show sgwfs.nuvu.isacquiring              # false
+   libby show sgwfs.nuvu.shutter                  # close
+   libby show sgwfs.nuvu.emgain                   # 1
+   libby show sgwfs.nuvu.targettemp               # 20, the bench trip target
+   libby modify sgwfs.nuvu.isstreaming true       # refused: temperature limit tripped
+   libby modify sgwfs.nuvu.healthreset 1          # refused: still outside the limits
+   libby modify sgwfs.nuvu.isconnected false      # then true: health still tripped
+   libby modify sgwfs.nuvu.isconnected false      # power off (go)
+   sudo cp /opt/sight/app/config/sgwfs/sgwfs_nuvu.yaml /etc/sight/sgwfs_nuvu.yaml
+   sight restart sgwfs_nuvu
+   libby show sgwfs.nuvu.temperaturelimits        # heatsink max 25.0 again
+
+Record in the session log: the time from power-on to the trip, the log's "Temperature
+limit" and "Target temperature raised" lines, and whether the camera took the 20 °C target
+(``ccdtemp`` stays near room temperature). A ``healthreset`` that succeeds needs a reading
+that comes back inside its limit; the daemon tests cover it, and a restart with the real
+limits clears the trip here.
 
 Phase 5
 -------

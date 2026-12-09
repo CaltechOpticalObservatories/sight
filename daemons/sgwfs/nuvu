@@ -16,8 +16,10 @@ and removes it when asked or when the grabber dies. Exposure, waiting time, EM g
 shutter change while streaming.
 
 A health monitor reads the temperatures every monitor.temperature_period_s. One outside
-limits.temperatures makes the camera safe and trips the monitor: streaming and EM gain
-above its minimum are refused until healthreset finds every temperature inside its limits.
+limits.temperatures makes the camera safe, raises the target temperature to
+limits.trip_target_temp unless it is already warmer, and trips the monitor: streaming, EM
+gain above its minimum and a colder target are refused until healthreset finds every
+temperature inside its limits.
 It also measures the frame rate and the time since the last frame from the stream.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
@@ -252,6 +254,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
         # monitor's trip never interleaves with a keyword request
         self._control = threading.RLock()
         self._min_target_temp = MIN_TARGET_TEMP_C
+        # Set by on_start: the config's value, else the camera's warm-up target
+        self._trip_target_temp = 0.0
         # The cold guard the config asks for; every connect restores it
         self._configured_cold_guard = True
 
@@ -391,6 +395,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
 
     def _set_target_temp(self, temp: float) -> None:
         self._refuse_while_warming("change the target temperature")
+        if temp < self._trip_target_temp:
+            self._refuse_while_tripped(f"set a target below {self._trip_target_temp} C")
         _confirm(self.camera.set_target_temperature(temp), f"accept target {temp} C")
         # The camera may cool again, so an earlier warm-up no longer counts
         self.warmup.reset()
@@ -626,15 +632,32 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
                                     "power off: <temperatures>' or 'failed: <reason>'.")
 
     def _build_monitor(self) -> HealthMonitor:
+        limits = TemperatureLimits.from_section(self.get_config("limits.temperatures"))
+        self._trip_target_temp = self._configured_trip_target(limits)
         probe = CameraProbe(connected=self._connected,
                             temperatures=self.camera.get_temperatures,
                             streaming=lambda: self.grabber.running,
                             frame_count=self.grabber.stream.frame_count)
-        return HealthMonitor(probe,
-                             TemperatureLimits.from_section(
-                                 self.get_config("limits.temperatures")),
+        return HealthMonitor(probe, limits,
                              MonitorSettings.from_section(self.get_config("monitor")),
                              self._trip, self.logger)
+
+    def _configured_trip_target(self, limits: TemperatureLimits) -> float:
+        """Return limits.trip_target_temp, checked against the other limits.
+
+        :raises ValueError: if it is below mintargettemp, or not above the CCD's minimum,
+            where a CCD trip could never clear
+        """
+        where = "limits.trip_target_temp"
+        target = _number(self.get_config(where, self.camera.warmup_target_temp), where)
+        if target < self._min_target_temp:
+            raise ValueError(f"{where} {target} C is below limits.min_target_temp "
+                             f"{self._min_target_temp} C")
+        ccd = limits.bounds.get(Temperature.CCD)
+        if ccd is not None and ccd.low is not None and target <= ccd.low:
+            raise ValueError(f"{where} {target} C must be above the ccd minimum {ccd.low} C, "
+                             "or a CCD trip could never clear")
+        return target
 
     def _register_health_keywords(self) -> None:
         registry = self.keyword_registry
@@ -651,6 +674,11 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
                         getter=lambda: str(self.monitor.limits),
                         description="Temperature bounds per component, from the config; a "
                                     "reading outside them makes the camera safe.")
+        registry.float("triptargettemp",
+                       getter=lambda: self._trip_target_temp,
+                       units="C",
+                       description="Target temperature a trip sets unless the target is "
+                                   "already warmer; colder targets are refused while tripped.")
         registry.float("framerate",
                        getter=self.monitor.frame_rate_hz,
                        units="Hz",
@@ -668,12 +696,28 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
         return age
 
     def _trip(self, reason: str) -> None:
-        """Make the camera safe after a temperature limit; runs on the monitor's thread."""
+        """Make the camera safe and aim it warm after a temperature limit.
+
+        Runs on the monitor's thread.
+        """
         with self._control:
             failures = self._make_safe()
+            if not self._aim_warm():
+                failures.append(f"could not set the target to {self._trip_target_temp} C")
         if failures:
             self.logger.error("Camera not fully safe after the limit (%s): %s", reason,
                               "; ".join(failures))
+
+    def _aim_warm(self) -> bool:
+        """Raise the target to the trip target unless it is already warmer; True on success."""
+        target = self.camera.get_target_temperature()
+        if target is not None and target >= self._trip_target_temp:
+            return True
+        if not self.camera.set_target_temperature(self._trip_target_temp):
+            return False
+        self.logger.warning("Target temperature raised to %.1f C after the limit",
+                            self._trip_target_temp)
+        return True
 
     def _reset_health(self) -> None:
         with self._control:
