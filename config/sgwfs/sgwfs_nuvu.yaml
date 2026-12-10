@@ -27,6 +27,9 @@ limits:
     power_supply: {max: 42.0}
     fpga: {max: 58.0}
     heatsink: {max: 25.0}
+  # C; target a trip sets unless already warmer (default: the camera's -55 C warm-up target).
+  # Room temperature asks for no cooling, which the bench without coolant needs
+  trip_target_temp: 20.0
 
 monitor:
   temperature_period_s: 10.0  # how often the temperatures are read

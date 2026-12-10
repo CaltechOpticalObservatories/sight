@@ -159,7 +159,10 @@ class FrameCounter:
             # without frames counts from here
             self._changed_at = now
             self.rate_hz = 0.0
-        elif now > last[1]:
+        elif now <= last[1]:
+            # No time has passed, so there is no rate; keep the earlier sample to measure from
+            return
+        else:
             self.rate_hz = (count - last[0]) / (now - last[1])
             if count != last[0]:
                 self._changed_at = now
