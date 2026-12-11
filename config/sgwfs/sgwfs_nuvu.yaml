@@ -14,9 +14,12 @@ hardware:
   board: 0                      # EDT board
   channel: 0                    # Camera Link on channel 0; channel 1 is a floating input
   readout_mode: 1               # loaded at every connect
-  em_gain_limit: 1000           # Nuvu: stay below 1000 unless photon counting
+  # Warm MVP: no EM gain. Nuvu's ceiling is 1000 unless photon counting
+  em_gain_limit: 1
   em_gain_requires_cold: true   # refuse EM gain above its minimum on a warm CCD
   em_gain_max_ccd_temp: -30.0   # C; warmest CCD temperature that counts as cold
+  # C; target warmup sets (driver default -55). Room temperature on the bench without coolant
+  warmup_target_temp: 20.0
 
 limits:
   min_target_temp: -60.0      # C; coldest targettemp accepted (-60 on air, -65 on liquid)
@@ -30,6 +33,9 @@ limits:
   # C; target a trip sets unless already warmer (default: the camera's -55 C warm-up target).
   # Room temperature asks for no cooling, which the bench without coolant needs
   trip_target_temp: 20.0
+  # C; target every connect sets, since the camera forgets its target at power-off and
+  # otherwise cools toward its stored -44.99 C. Leave out to keep connect free of it
+  connect_target_temp: 20.0
 
 monitor:
   temperature_period_s: 10.0  # how often the temperatures are read

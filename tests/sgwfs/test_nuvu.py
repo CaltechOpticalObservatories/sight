@@ -19,6 +19,7 @@ from nuvu_serial.simulator import PRODUCT_NUMBER, SERIAL_NUMBER
 FAST_POLL_S = 0.01
 STILL_COLD_C = -70.0
 NOW_SAFE_C = -55.0
+CONNECT_TARGET_C = 20.0
 REPO_DIR = pathlib.Path(__file__).resolve().parents[2]
 SHIPPED_CONFIG = REPO_DIR / "config" / "sgwfs" / "sgwfs_nuvu.yaml"
 SHIPPED_EDT_CONFIG = REPO_DIR / "nuvu_build" / "edt" / "nuvu_hnu128.cfg"
@@ -42,6 +43,42 @@ def test_start_connects_and_reports_identity(started: Started) -> None:
 def test_connect_writes_nothing_thermal(fake_camera: FakeCamera) -> None:
     """Connecting leaves the target temperature alone: only targettemp cools the camera."""
     assert not [command for command in fake_camera.sent if command.startswith("tsp")]
+
+
+def test_connect_sets_the_configured_target(make_daemon: Callable[[dict[str, Any]], Any],
+                                            nuvu_config: dict[str, Any],
+                                            fake_camera: FakeCamera) -> None:
+    """limits.connect_target_temp is set on every connect, so a power cycle cannot cool."""
+    nuvu_config["limits"] = {"connect_target_temp": CONNECT_TARGET_C}
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    kws = keywords(daemon)
+    assert fake_camera.target == CONNECT_TARGET_C
+    fake_camera.target = -44.99
+    assert put(kws["isconnected"], False)["ok"]
+    assert put(kws["isconnected"], True)["ok"]
+    assert fake_camera.target == CONNECT_TARGET_C
+
+
+def test_refused_connect_target_closes(make_daemon: Callable[[dict[str, Any]], Any],
+                                       nuvu_config: dict[str, Any],
+                                       fake_camera: FakeCamera) -> None:
+    """A camera that refuses the connect target is left safe and closed."""
+    nuvu_config["limits"] = {"connect_target_temp": CONNECT_TARGET_C}
+    fake_camera.refused = {"tsp"}
+    daemon = make_daemon(nuvu_config)
+    daemon.on_start()
+    assert get(keywords(daemon)["isconnected"]) is False
+    assert fake_camera.em_raw == 0
+    assert fake_camera.shutter == SHUTTER_CLOSE
+
+
+def test_connect_target_below_the_floor_stops_start(
+        make_daemon: Callable[[dict[str, Any]], Any], nuvu_config: dict[str, Any]) -> None:
+    """A connect target colder than limits.min_target_temp is a config error."""
+    nuvu_config["limits"] = {"connect_target_temp": -70.0}
+    with pytest.raises(ValueError, match="connect_target_temp -70.0 C is below"):
+        make_daemon(nuvu_config).on_start()
 
 
 def test_driver_logs_only_into_the_daemon_log(make_daemon: Callable[[dict[str, Any]], Any],

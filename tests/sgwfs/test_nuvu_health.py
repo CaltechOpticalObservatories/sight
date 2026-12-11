@@ -334,6 +334,26 @@ def test_trip_aims_the_camera_warm(watched: Started, fake_camera: FakeCamera) ->
     assert put(kws["targettemp"], -40.0)["ok"]
 
 
+def test_reconnect_after_a_trip_keeps_the_trip_target(
+        make_daemon: Callable[[dict[str, Any]], Any], hot_config: dict[str, Any],
+        fake_camera: FakeCamera) -> None:
+    """A colder connect target gives way to the trip target while the trip lasts."""
+    hot_config["limits"] = {**hot_config["limits"], "connect_target_temp": TRIP_TARGET_C - 10}
+    daemon = make_daemon(hot_config)
+    daemon.on_start()
+    kws = keywords(daemon)
+    try:
+        assert fake_camera.target == TRIP_TARGET_C - 10
+        _heat(fake_camera, kws)
+        assert put(kws["isconnected"], False)["ok"]
+        fake_camera.target = -44.99
+        assert put(kws["isconnected"], True)["ok"]
+        assert fake_camera.target == TRIP_TARGET_C
+    finally:
+        daemon.monitor.stop()
+        daemon.grabber.stop()
+
+
 def test_trip_keeps_a_warmer_target(watched: Started, fake_camera: FakeCamera) -> None:
     """A target already warmer than the trip target stays."""
     _, kws = watched

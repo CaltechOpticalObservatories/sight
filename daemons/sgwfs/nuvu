@@ -256,6 +256,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
         self._min_target_temp = MIN_TARGET_TEMP_C
         # Set by on_start: the config's value, else the camera's warm-up target
         self._trip_target_temp = 0.0
+        # Set by on_start from limits.connect_target_temp; None leaves the target alone
+        self._connect_target_temp: float | None = None
         # The cold guard the config asks for; every connect restores it
         self._configured_cold_guard = True
 
@@ -294,6 +296,7 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
         self._min_target_temp = _number(
             self.get_config("limits.min_target_temp", MIN_TARGET_TEMP_C),
             "limits.min_target_temp")
+        self._connect_target_temp = self._configured_connect_target()
         self._grabber = Grabber(GrabberSettings.from_section(self.get_config("grabber") or {}),
                                 self.logger, on_failure=self._grabber_failed)
         self._warmup = Warmup(self._camera, self.logger)
@@ -643,6 +646,21 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
                              MonitorSettings.from_section(self.get_config("monitor")),
                              self._trip, self.logger)
 
+    def _configured_connect_target(self) -> float | None:
+        """Return limits.connect_target_temp, or None when the config has none.
+
+        :raises ValueError: if it is below mintargettemp
+        """
+        where = "limits.connect_target_temp"
+        value = self.get_config(where)
+        if value is None:
+            return None
+        target = _number(value, where)
+        if target < self._min_target_temp:
+            raise ValueError(f"{where} {target} C is below limits.min_target_temp "
+                             f"{self._min_target_temp} C")
+        return target
+
     def _configured_trip_target(self, limits: TemperatureLimits) -> float:
         """Return limits.trip_target_temp, checked against the other limits.
 
@@ -763,6 +781,25 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
                 return
             # The driver logs the camera it connected to
             self.camera.connect()
+            if self._connected():
+                self._apply_connect_target()
+
+    def _apply_connect_target(self) -> None:
+        """Set the configured target, at least the trip target while tripped; else close.
+
+        The camera forgets its target at power-off and starts cooling toward its stored one,
+        so without this a reconnect could cool a camera that has no coolant.
+        """
+        if self._connect_target_temp is None:
+            return
+        target = self._connect_target_temp
+        if self.monitor.tripped:
+            target = max(target, self._trip_target_temp)
+        if self.camera.set_target_temperature(target):
+            self.logger.info("Target temperature %s C set on connect", target)
+            return
+        self.logger.error("Camera refused the connect target %s C; closing it", target)
+        self._close()
 
     def _safe(self) -> None:
         # Refuse rather than report success: a camera the daemon cannot reach may be unsafe
