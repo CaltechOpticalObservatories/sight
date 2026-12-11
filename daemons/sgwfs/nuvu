@@ -413,7 +413,8 @@ class NuvuDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many
                      setter=lambda mode: self._apply(self.camera.set_readout_mode, mode,
                                                        action=f"select readout mode {mode}"),
                      description="Readout mode number, see readoutmodes. Selecting one takes "
-                                 "5 s and resets EM gain, analog gain and offset. Restarts "
+                                 "5 s, resets analog gain and offset, and leaves EM gain at "
+                                 "its minimum (refused if it does not read back). Restarts "
                                  "streaming.")
         registry.string("readoutmodes",
                         getter=self._readout_modes,
