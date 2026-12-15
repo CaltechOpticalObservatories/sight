@@ -2,7 +2,7 @@
 
 Every SIGHT device is driven by one daemon running on hesperus. To control one, log in to
 hesperus and use two commands: `sight` starts, stops and inspects the daemons, and `libby`
-reads and writes their keywords. This page sets those up, explains how the daemons
+reads and writes their keywords. This page shows how to log in, explains how the daemons
 behave, and walks through a first session. The device pages that follow cover each daemon
 in detail. Read the one for your device before you change anything on it.
 
@@ -25,44 +25,39 @@ flowchart LR
     class HW hw
 ```
 
-## Before you start (once)
+## Logging in
 
-1. **An account on hesperus in the `sight-ops` group.** Ask an admin to enrol you. They
-   run `install.sh` with your username (see {doc}`index`). Log out and back in once you
-   have been added; group membership only takes effect at login.
+Everyone works as the shared account `hespy`, which the daemons also run as:
 
-   ```bash
-   ssh <your-account>@sight.caltech.edu
-   id -nG                    # must list sight-ops and systemd-journal
-   ```
+```bash
+ssh hespy@sight.caltech.edu
+```
 
-2. **`sight` and `libby` on your PATH.** The host setup puts both there for every login
-   shell, through `/etc/profile.d/sight.sh`, with tab completion for `libby`. Check:
+`hespy` is already set up: it is in the `sight-ops` group, `sight` and `libby` are on its
+PATH (through `/etc/profile.d/sight.sh`, with tab completion for `libby`), and
+`~/.libby/cli_config.yaml` points `libby` at the broker. Check it all works:
 
-   ```bash
-   which sight libby         # /usr/local/bin/sight, /opt/sight/venv/bin/libby
-   ```
+```bash
+sight doctor              # report what is wrong with the host or account, and the fix
+sight status              # list every deployed daemon
+libby list sgwfs.%        # confirm the broker answers and lists the camera daemon
+```
 
-3. **Point `libby` at the broker.** `libby` reads `~/.libby/cli_config.yaml`. This builds
-   that file from the broker login in `/etc/sight/secrets.env` (readable by `sight-ops`),
-   so the password is never typed or echoed. The file is readable only by you:
+Because the account is shared, every session sees the same files, shell history and
+`libby` config. Do not edit `~/.libby/cli_config.yaml` or the files in `/etc/sight`
+without telling the software team.
 
-   ```bash
-   ( set -a; . /etc/sight/secrets.env; umask 077; mkdir -p ~/.libby
-     printf 'transport: rabbitmq\nrabbitmq_url: amqp://%s:%s@sight.caltech.edu\n' \
-         "$SIGHT_RABBITMQ_USER" "$SIGHT_RABBITMQ_PASSWORD" > ~/.libby/cli_config.yaml )
-   ```
+If `libby` reports no broker, the config is missing. Rebuild it from the broker login in
+`/etc/sight/secrets.env`, without the password being typed or echoed:
 
-   If the broker password contains `@`, `/` or `:`, those characters must be
-   percent-encoded in the URL (`%40`, `%2F`, `%3A`). Edit the file by hand in that case.
+```bash
+( set -a; . /etc/sight/secrets.env; umask 077; mkdir -p ~/.libby
+  printf 'transport: rabbitmq\nrabbitmq_url: amqp://%s:%s@sight.caltech.edu\n' \
+      "$SIGHT_RABBITMQ_USER" "$SIGHT_RABBITMQ_PASSWORD" > ~/.libby/cli_config.yaml )
+```
 
-4. **Check it all works:**
-
-   ```bash
-   sight doctor              # what is wrong with this host or your account, and the fix
-   sight status              # every deployed daemon
-   libby list sgwfs.%        # the broker answers and lists the camera daemon
-   ```
+If the broker password contains `@`, `/` or `:`, percent-encode them in the URL (`%40`,
+`%2F`, `%3A`) by editing the file by hand.
 
 ## How the daemons work
 
@@ -113,13 +108,13 @@ ramps to zero. If a daemon crashes, systemd restarts it within 5 s.
 ## The `libby` command
 
 ```bash
-libby list sgwfs.nuvu.%                       # every keyword of a daemon (% is the wildcard)
-libby list 'sg%.%'                            # every running SIGHT daemon
-libby describe sgwfs.nuvu.targettemp          # what a keyword does, its type and units
+libby list sgwfs.nuvu.%                       # list a daemon's keywords (% is the wildcard)
+libby list 'sg%.%'                            # list every running SIGHT daemon
+libby describe sgwfs.nuvu.targettemp          # show what a keyword does, its type and units
 libby show sgwfs.nuvu.ccdtemp                 # read one
 libby show 'sgwfs.nuvu.%temp'                 # read several
 libby modify sgwfs.nuvu.exposuretime 10       # write one
-libby modify sgwfs.nuvu.exposuretime=10       # the same
+libby modify sgwfs.nuvu.exposuretime=10       # write one, the same way
 libby waitfor --timeout 600 '$sgwfs.nuvu.ccdtemp <= -20'   # block until true
 ```
 
@@ -135,14 +130,14 @@ libby waitfor --timeout 600 '$sgwfs.nuvu.ccdtemp <= -20'   # block until true
 None of these need `sudo`. `sight --help` lists every subcommand.
 
 ```bash
-sight status                    # every deployed daemon: running? since when?
-sight status -v sgwfs_nuvu      # in detail: files, PID, exit code, last log lines
+sight status                    # show every deployed daemon: running? since when?
+sight status -v sgwfs_nuvu      # show one in detail: files, PID, exit code, last log lines
 sight logs sgwfs_nuvu -f        # follow one daemon's log (Ctrl-C to stop following)
 sight start sgdm_bmc            # start one daemon
 sight start sgwfs               # start every deployed sgwfs_* daemon
 sight stop sgdm_bmc             # make its device safe and stop it
-sight restart sgdm_bmc          # stop, then start
-sight doctor                    # what is wrong, and the fix
+sight restart sgdm_bmc          # stop, then start again
+sight doctor                    # report what is wrong, and the fix
 ```
 
 `start` runs a daemon now; `enable` makes it start at every boot. A deployed daemon is
@@ -200,7 +195,7 @@ Leave the daemons running. Stopping one is for when another program needs the de
    `sight status -v <instance>`.
 3. **The daemon does not answer** (`libby` times out): `sight status <instance>`, then
    `sight restart <instance>`. `sight stop` still makes the device safe.
-4. **Nothing answers** (`libby list 'sg%.%'` finds nothing): the broker or your
+4. **Nothing answers** (`libby list 'sg%.%'` finds nothing): the broker or
    `~/.libby/cli_config.yaml`. Run `sight doctor`.
 5. **Tell the software team** what you ran, what it printed, and the time.
 

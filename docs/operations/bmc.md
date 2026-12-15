@@ -89,10 +89,10 @@ Every routine and pattern is checked against the guard before anything moves.
 The real-time loop opens the mirror itself, so the daemon has to let go of it first:
 
 ```bash
-libby modify sgdm.bmc.release 1        # ramps to zero and closes the card
+libby modify sgdm.bmc.release 1        # ramp to zero and close the card
 libby show sgdm.bmc.mirrorstate        # released
-# ... the RTC runs, and closes the mirror when it is done ...
-libby modify sgdm.bmc.takeover 1       # reopens the card, sending nothing
+# Run the RTC; it closes the mirror when done
+libby modify sgdm.bmc.takeover 1       # reopen the card, sending nothing
 libby show sgdm.bmc.mirrorstate        # zeroed
 ```
 

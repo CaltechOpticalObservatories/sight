@@ -26,9 +26,9 @@ this daemon; switch the camera as {doc}`nuvu` describes.
 
 ```bash
 libby list sgpower.nps1.%
-libby show 'sgpower.nps1.state%'        # every outlet's state
-libby show sgpower.nps1.name5           # the name set on the NPS
-libby show sgpower.nps1.state5          # true is on
+libby show 'sgpower.nps1.state%'        # read every outlet's state
+libby show sgpower.nps1.name5           # read the name set on the NPS
+libby show sgpower.nps1.state5          # read the state; true is on
 libby modify sgpower.nps1.state5 true   # switch on
 libby modify sgpower.nps1.state5 false  # switch off
 libby show sgpower.nps1.state5          # read it back

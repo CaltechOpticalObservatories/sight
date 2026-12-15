@@ -71,31 +71,31 @@ Two people: the **bench operator** owns the lens cap, the light and the cooling 
 *go* before every powered step; the **remote operator** runs the commands on hesperus.
 
 ```bash
-# Before: the daemon runs, nothing else holds the camera, the outlet is off
+# Check the daemon runs, nothing else holds the camera and the outlet is off
 sight status sgwfs_nuvu
 pgrep -a edttake                                 # none, or the daemon's own
 pgrep -a nuPixel                                 # none
 libby show sgwfs.nuvu.isconnected                # false
 
-# Bench operator says go: outlet 5 on, wait 15 s, then
+# Wait for the bench operator's go, switch outlet 5 on and wait 15 s
 libby modify --timeout 60 sgwfs.nuvu.isconnected true   # about 6 s, 16 s after power-up
 libby show sgwfs.nuvu.serialnumber               # SN06283454
-libby show 'sgwfs.nuvu.%temp'                    # every temperature
+libby show 'sgwfs.nuvu.%temp'                    # read every temperature
 libby show sgwfs.nuvu.health                     # ok
 
-# Dark frames
+# Take dark frames
 libby modify sgwfs.nuvu.shutter close
 libby modify sgwfs.nuvu.exposuretime 10          # ms
 libby modify sgwfs.nuvu.isstreaming true
 libby show sgwfs.nuvu.streamstatus               # ok: 128x134 uint16, frames rising
-libby show sgwfs.nuvu.framerate                  # measured from the stream
+libby show sgwfs.nuvu.framerate                  # read the rate measured from the stream
 libby modify sgwfs.nuvu.isstreaming false
 
 # End warm
 libby modify sgwfs.nuvu.safe 1
 libby show sgwfs.nuvu.ccdtemp
 libby modify sgwfs.nuvu.isconnected false
-# outlet 5 off, read back off
+# Switch outlet 5 off and read it back
 ```
 
 **Ending cold** (the CCD was cooled, or you are not sure): `libby modify sgwfs.nuvu.warmup
@@ -192,8 +192,8 @@ The camera daemon has no hand-off keyword. For NuPixel, CACAO or a bring-up scri
 
 ```bash
 libby modify sgwfs.nuvu.safe 1
-sight stop sgwfs_nuvu            # makes it safe, closes it; the unit also stops edttake
-# ... the other program runs, then exits ...
+sight stop sgwfs_nuvu            # make it safe and close it; the unit also stops edttake
+# Run the other program and let it exit
 sight start sgwfs_nuvu
 libby modify --timeout 60 sgwfs.nuvu.isconnected true
 ```

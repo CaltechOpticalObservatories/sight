@@ -55,8 +55,8 @@ At a glance
 Controlling the camera
 ======================
 
-Everyday operation, with every keyword, is in :doc:`operations/nuvu`, and the one-time
-account setup in :doc:`operations/quickstart`. In short, point the ``libby`` command line
+Everyday operation, with every keyword, is in :doc:`operations/nuvu`, and logging in and
+the ``libby`` setup in :doc:`operations/quickstart`. In short, point the ``libby`` command line
 at the broker, with the login from ``/etc/sight/secrets.env``, in a file only you can read:
 
 .. code-block:: bash

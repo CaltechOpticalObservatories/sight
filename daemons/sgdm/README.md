@@ -15,7 +15,7 @@ replaces the whole shape. `poke`, `zernike` and `pattern` add to the bias, which
 
 ## Setup
 
-Log in to hesperus and set up `sight` and `libby` once per account, as the
+Log in as `hespy@sight.caltech.edu` and check `sight` and `libby` work, as the
 [operations quickstart](https://caltechopticalobservatories.github.io/sight/operations/quickstart.html)
 describes (`docs/operations/quickstart.md`).
 
