@@ -50,10 +50,19 @@ Short form; the full rules and what enforces each are in {doc}`../nuvu_testing`.
    at these limits too.
 4. **One process owns the camera.** Stop the daemon (`sight stop sgwfs_nuvu`) before
    NuPixel, CACAO or a bring-up script opens it.
-5. **Change cables only with both the camera and hesperus off.** Never pull the Camera
+5. **Nothing watches the frames for too much light.** Neither the daemon nor edttake
+   checks them. Before any dark work, check that the light sources and lasers on the bench
+   PDU are off (outlets 1, 2, 4, 9 and 14, see {doc}`power`).
+6. **Keep the camera's environment in range:** 50 mm clear around the vents, ambient at
+   most 30 °C, and watch for condensation on a cold camera. Overheating or condensation
+   means power off now.
+7. **Change cables only with both the camera and hesperus off.** Never pull the Camera
    Link cable to stop something.
-6. **Never run** Nuvu's `nc-install-edt.bash` or the vendor examples "Gains Offsets Temp"
-   and "Simple Acquisition".
+8. **Do not switch off the EM gain cold guard** (`emgaincoldguard`) or change the limits
+   in the config without the software team.
+9. **Never run** Nuvu's `nc-install-edt.bash` (it reinstalls the unpatched EDT driver,
+   which locks up hesperus) or the vendor examples "Gains Offsets Temp" (EM gain about
+   2500) and "Simple Acquisition" (opens the shutter).
 
 ## Power
 
@@ -179,12 +188,32 @@ To recover: let the temperature come back inside its limit (or power off, if it 
 electronics overheating), then `libby modify sgwfs.nuvu.healthreset 1`. That is refused
 with `still outside the limits: ...` until every reading is back inside.
 
-## Frames
+## Frames and shared memory
 
-`nuvu_frame` is an ImageStreamIO stream: 128 x 134 uint16 frames, the image in the region
-`imageregion` gives. Read it with a MILK tool (`milk-streamCTRL`) or the ImageStreamIO
-Python bindings; never write to it. The camera does not count dropped frames: compare
-`framerate` with `nominalframerate` (3 to 6% loss is normal today).
+The frames go into the ImageStreamIO stream `nuvu_frame`, which lives in shared memory on
+hesperus:
+
+| Item | Value |
+|---|---|
+| File | `/milk/shm/nuvu_frame.im.shm` (the stream's semaphores are inside it) |
+| Backing | `/milk/shm`, a RAM tmpfs mounted at boot from `/etc/fstab`; nothing in it survives a reboot |
+| Override | `MILK_SHM_DIR` names another directory; MILK tools and the daemon both honour it |
+| Format | 128 x 134 uint16 frames; the 128 x 128 image sits where `imageregion` says |
+| Writer | `/opt/edttake/bin/hwacq-edttake`, started and stopped by the daemon; nothing else writes it |
+
+```bash
+ls -l /milk/shm/                                 # nuvu_frame.im.shm while a stream exists
+df -h /milk/shm                                  # check the tmpfs is mounted
+libby show sgwfs.nuvu.streamstatus               # ok, idle, missing, incompatible or unavailable
+```
+
+- Read the stream with a MILK tool (`milk-streamCTRL`) or the ImageStreamIO Python
+  bindings. **Never write to it, and never delete the file by hand**: use
+  `libby modify sgwfs.nuvu.streamcleanup 1`, which stops streaming first.
+- If `/milk/shm` is not mounted, streams would land in `/tmp` and `streamstatus` reads
+  `unavailable`. Ask the software team to remount it (see {doc}`../software_build`).
+- The camera does not count dropped frames: compare `framerate` with
+  `nominalframerate` (3 to 6% loss is normal today).
 
 ## Handing the camera to another program
 

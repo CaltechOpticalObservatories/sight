@@ -4,6 +4,88 @@
 :start-line: 1
 ```
 
+## Step by step: start the mirror and apply a shape
+
+### 1. Power the driver box
+
+The driver box is not on a PDU outlet yet (see {doc}`power`). The bench operator switches
+it on by hand, in BMC's order, and owns it for the session. The box holds the high voltage:
+there is no software switch for it.
+
+### 2. Check the card and connect
+
+`cardstatus`, `fiberlink` and `highvoltage` can only be read while the daemon is not
+connected, so check them before connecting:
+
+```bash
+sight status sgdm_bmc                          # check the daemon is running
+libby show sgdm.bmc.mirrorstate                # off: not connected
+libby show sgdm.bmc.cardstatus                 # ok: <card summary>
+libby show sgdm.bmc.fiberlink                  # true
+libby show sgdm.bmc.highvoltage                # true once the box is on
+libby modify sgdm.bmc.isconnected true         # connect, sending nothing
+libby show sgdm.bmc.mirrorstate                # zeroed
+```
+
+If the daemon was not running, `sight start sgdm_bmc` starts and connects it. If it was
+already connected, `libby modify sgdm.bmc.isconnected false` ramps to zero and disconnects
+before the card reads. If `mirrorstate` reads `unconfirmed`, the last session crashed:
+answer `held` first (see [After a crash](#after-a-crash)).
+
+### 3. Apply a flat
+
+```bash
+libby show sgdm.bmc.flats                      # inst, quick, mean250, ..., bmc_basic
+libby modify sgdm.bmc.flatten 1                # ramp to the default flat, inst
+libby modify sgdm.bmc.flat mean400             # or ramp to any listed flat
+libby show sgdm.bmc.status                     # holding: ... last command flat mean400
+```
+
+The flats live in the driver's folder `src/sight/driver/bmc_dm/configs/sight/flats/` and
+are listed by name in its `sight.toml`. `bmc_basic`, BMC's factory flat, is refused by the
+guard until BMC confirms a larger neighbor step.
+
+### 4. Apply a shape from a file
+
+`shape` takes a name or an absolute path. The file holds **absolute** commands from 0 to 1
+(1 is 248 V): a shape is not added to the bias. Two layouts work:
+
+| File | Layout |
+|---|---|
+| `.npy`, 28 x 28 | A surface, each cell placed as `actuator_map.txt` in the driver folder lays it out |
+| `.npy` or `.txt`, 648 values | A vector in actuator order, index 0 to 647 |
+
+Copy the file to hesperus, then load it by its absolute path (`~` expands to one):
+
+```bash
+ssh hespy@sight.caltech.edu mkdir -p shapes             # create the folder once, from your own machine
+scp my_shape.npy hespy@sight.caltech.edu:shapes/        # copy the file over
+libby modify sgdm.bmc.shape ~/shapes/my_shape.npy       # ramp to it
+libby show sgdm.bmc.lastcommand                         # the file, and how many values were clipped
+libby modify sgdm.bmc.saveshape '{"name": "my_shape", "note": "why"}'   # keep it by name
+libby show sgdm.bmc.shapes                              # my_shape is now listed
+libby modify sgdm.bmc.shape my_shape                    # load it by name next time
+```
+
+- **Check the orientation of every new file** on the pupil camera before trusting it, as
+  acceptance check 4 does with the F. The `.txt` files in the driver's `flats/` folder
+  (`flat_inst.txt`, `flat_500.txt`) are stored transposed: loaded by path they put the
+  flat on the mirror flipped across its diagonal. Load those flats by name instead.
+- The guard refuses a file whose neighboring values differ by more than 0.15, and values
+  above 0.98 are clipped; `lastcommand` and `atlimit` say how many.
+- To send values from a script rather than a file, use `command` (see
+  [Command formats](#command-formats)).
+
+### 5. Finish
+
+```bash
+libby modify sgdm.bmc.zero 1                   # ramp to 0 V
+libby show sgdm.bmc.mirrorstate                # zeroed
+```
+
+Leave the daemon running. Once the mirror reads `zeroed`, the bench operator may switch the
+driver box off.
+
 ## In more detail
 
 The sections above are the everyday guide; the rest of this page explains how the daemon

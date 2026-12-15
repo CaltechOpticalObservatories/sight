@@ -13,6 +13,15 @@ the Nuvu camera on outlet 5 and light sources and lasers on outlets 1, 2, 4, 9 a
 this daemon; switch the camera as {doc}`nuvu` describes.
 ```
 
+## Where things are plugged in today
+
+| Device | Power | Switched by |
+|---|---|---|
+| Nuvu WFS camera | Bench PDU (WTI NPS-16, 192.168.1.11), **outlet 5** | The remote operator after the bench operator's go, as {doc}`nuvu` describes |
+| BMC DM driver box | Not on a PDU outlet | The bench operator, by hand |
+| Tip/tilt mirror | Not on a PDU outlet | The bench operator, by hand |
+| Light sources and lasers | Bench PDU outlets 1, 2, 4, 9 and 14 (laser controller, laser safety, FSM laser, Pockels cell, visible light source) | Check they are off before any dark camera work |
+
 ## Before switching anything
 
 - **Know what is on the outlet.** Read `name<n>` and compare it with the outlet plan.
