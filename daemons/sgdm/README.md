@@ -15,8 +15,9 @@ replaces the whole shape. `poke`, `zernike` and `pattern` add to the bias, which
 
 ## Setup
 
-The `libby` command line needs the broker login once per account; see "Controlling the
-camera" in `nuvu_build/testing.rst` (the same `~/.libby/cli_config.yaml` works here).
+Log in to hesperus and set up `sight` and `libby` once per account, as the
+[operations quickstart](https://caltechopticalobservatories.github.io/sight/operations/quickstart.html)
+describes (`docs/operations/quickstart.md`).
 
 ## Start, check, stop
 
