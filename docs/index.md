@@ -38,6 +38,7 @@ contributing
 
 operations/quickstart
 operations/nuvu
+operations/atlas
 operations/bmc
 operations/power
 operations/index

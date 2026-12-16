@@ -72,10 +72,11 @@ daemon later.
    ```
 
    It installs a pinned `uv` and builds `/opt/sight/venv` from `uv.lock`,
-   using the system Python. It then runs `sight install`, which creates the
-   `sight-ops` group, adds `hespy` (the account the daemons run as) to it, and
-   installs the template unit,
-   the polkit rule and the `sight` command. It also creates
+   using the system Python. The venv includes the drivers and the atlas viewer
+   (see {doc}`atlas`), both from the submodules. It then runs `sight install`,
+   which creates the `sight-ops` group, adds `hespy` (the account the daemons
+   run as) to it, and installs the template unit, the polkit rule and the
+   `sight` command. It also creates
    `/etc/sight/secrets.env`. Operators are added to `sight-ops` and
    `systemd-journal`, which is what lets them start daemons and read logs
    without a password; they need to log in again for that to take effect.

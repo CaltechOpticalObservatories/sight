@@ -33,8 +33,10 @@ Everyone works as the shared account `hespy`, which the daemons also run as:
 ssh hespy@sight.caltech.edu
 ```
 
-`hespy` is already set up: it is in the `sight-ops` group, `sight` and `libby` are on its
-PATH (through `/etc/profile.d/sight.sh`, with tab completion for `libby`), and
+To view camera frames in {doc}`atlas`, log in with `ssh -X` instead.
+
+`hespy` is already set up: it is in the `sight-ops` group, `sight`, `libby` and `atlas` are
+on its PATH (through `/etc/profile.d/sight.sh`, with tab completion for `libby`), and
 `~/.libby/cli_config.yaml` points `libby` at the broker. Check it all works:
 
 ```bash
@@ -174,6 +176,12 @@ Nothing here moves or powers anything.
 
 4. **Read the device page** ({doc}`nuvu`, {doc}`bmc`, {doc}`power`) before writing
    anything. The camera and the mirror can both be damaged permanently.
+
+## Viewing frames
+
+`atlas --profile sight_nuvu` shows the camera's frames live, with statistics and saving; it
+only reads the stream, so it is safe to open at any time. The
+[atlas quickstart](atlas.md#quickstart) goes from login to live frames step by step.
 
 ## Ending a session
 

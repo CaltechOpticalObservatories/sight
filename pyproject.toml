@@ -29,6 +29,10 @@ dev = [
 [project.scripts]
 sight = "sight.cli:main"
 
+# Lets `atlas --profile sight_nuvu` find the SIGHT profiles once sight is installed
+[project.entry-points."atlas.profiles"]
+sight = "sight.atlas_profiles"
+
 [project.urls]
 Repository = "https://github.com/CaltechOpticalObservatories/sight"
 Documentation = "https://caltechopticalobservatories.github.io/sight/"
@@ -43,6 +47,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "sight.cli" = ["instrument.toml"]
+"sight.atlas_profiles" = ["*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -55,6 +60,7 @@ pythonpath = ["daemons/sgdm", "daemons/sgpower", "daemons/sgwfs", "tests/sgdm", 
 # out, and the lint job does not install dependencies, so these imports cannot
 # resolve there.
 ignored-modules = [
+    "atlas",
     "bmc",
     "bmc_dm",
     "galil",
@@ -89,6 +95,9 @@ members = [
     "src/sight/driver/galil",
     # nuvu keeps its Python package in a subfolder
     "src/sight/driver/nuvu/python",
+    # The atlas image viewer, a submodule for the same reason; it shows the
+    # camera streams with the profiles in src/sight/atlas_profiles
+    "external/atlas",
 ]
 
 [tool.uv]
