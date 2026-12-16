@@ -45,8 +45,11 @@ the FSM daemon is not yet.
 On a host, each daemon runs as a systemd service, managed with the `sight`
 command (`sight deploy`, `status`, `logs`, `doctor`, ...) from
 [instrumentctl](https://github.com/CaltechOpticalObservatories/instrumentctl).
-See [Running the SIGHT Daemons](https://caltechopticalobservatories.github.io/sight/operations/index.html)
-(`docs/operations/index.md`) for host setup and everyday use.
+To start using the daemons on hesperus, read the
+[operations quickstart](https://caltechopticalobservatories.github.io/sight/operations/quickstart.html)
+(`docs/operations/quickstart.md`), then the page for each device. Host setup is on
+[Running the SIGHT Daemons](https://caltechopticalobservatories.github.io/sight/operations/index.html)
+(`docs/operations/index.md`).
 
 ### Setting up
 

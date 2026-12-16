@@ -5,6 +5,8 @@ device. One command, `sight`, deploys, starts, stops and inspects them, and
 says what is wrong when they will not run. This page covers setting a host up
 (once, by an admin) and the everyday commands (any operator).
 
+New to SIGHT? Start with {doc}`quickstart`, then the page for your device.
+
 ```mermaid
 flowchart LR
     REPO["Checkout /opt/sight/app<br/>systemd/instances/*.env<br/>config/&lt;group&gt;/*.yaml"]

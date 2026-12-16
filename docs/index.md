@@ -36,6 +36,10 @@ contributing
 :maxdepth: 2
 :caption: Operations
 
+operations/quickstart
+operations/nuvu
+operations/bmc
+operations/power
 operations/index
 ```
 
