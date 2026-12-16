@@ -1635,7 +1635,6 @@ wheels = [
 
 [[package]]
 name = "nuvu"
-version = "0.1.0"
 source = { editable = "src/sight/driver/nuvu/python" }
 dependencies = [
     { name = "hardware-device-base" },
@@ -1652,7 +1651,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.1" },
+    { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.2" },
     { name = "mypy", marker = "extra == 'dev'" },
     { name = "numpy" },
     { name = "pylint", marker = "extra == 'dev'" },
