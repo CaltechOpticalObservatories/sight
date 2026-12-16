@@ -69,53 +69,131 @@ Short form; the full rules and what enforces each are in {doc}`../nuvu_testing`.
 
 ## Power
 
-```{warning}
-**Unresolved.** The camera is on **outlet 5** of the bench PDU at 192.168.1.11, which the
-`sgpower_nps1` daemon does not drive yet (see {doc}`power`). Until it does, the camera is
-switched by hand as described under "Camera power" in {doc}`../nuvu_testing`, and only with
-the bench operator's go. After power-on, wait 15 s before connecting. After an emergency
-power-off, keep it off for at least 5 minutes.
-```
-
-## A session
-
-Two people: the **bench operator** owns the lens cap, the light and the cooling and says
-*go* before every powered step; the **remote operator** runs the commands on hesperus.
+The camera is on **outlet 5** of the bench PDU at 192.168.1.11. The `sgpower_nps1` daemon
+does not drive that PDU yet (see {doc}`power`), so switch it with the `wti_nps` library
+that `hespy` already has. Paste this function into your shell once per login:
 
 ```bash
-# Check the daemon runs, nothing else holds the camera and the outlet is off
-sight status sgwfs_nuvu
-pgrep -a edttake                                 # none, or the daemon's own
-pgrep -a nuPixel                                 # none
-libby show sgwfs.nuvu.isconnected                # false
-
-# Wait for the bench operator's go, switch outlet 5 on and wait 15 s
-libby modify --timeout 60 sgwfs.nuvu.isconnected true   # about 6 s, 16 s after power-up
-libby show sgwfs.nuvu.serialnumber               # SN06283454
-libby show 'sgwfs.nuvu.%temp'                    # read every temperature
-libby show sgwfs.nuvu.health                     # ok
-
-# Take dark frames
-libby modify sgwfs.nuvu.shutter close
-libby modify sgwfs.nuvu.exposuretime 10          # ms
-libby modify sgwfs.nuvu.isstreaming true
-libby show sgwfs.nuvu.streamstatus               # ok: 128x134 uint16, frames rising
-# Watch the frames: atlas --profile sight_nuvu, then Tools > Shared Memory > Connect
-libby show sgwfs.nuvu.framerate                  # read the rate measured from the stream
-libby modify sgwfs.nuvu.isstreaming false
-
-# End warm
-libby modify sgwfs.nuvu.safe 1
-libby show sgwfs.nuvu.ccdtemp
-libby modify sgwfs.nuvu.isconnected false
-# Switch outlet 5 off and read it back
+nuvu_outlet() {   # status, on or off; prints the camera and light outlets afterwards
+    ( cd ~/test/pdu/src && /opt/rtc_python/rtc_venv3.14.4/bin/python - "${1:-status}" <<'PY'
+import sys
+from wti_nps import WtiNps
+pdu = WtiNps(log=False)
+pdu.connect("192.168.1.11")
+pdu.initialize()
+if sys.argv[1] == "on":
+    pdu.outlet_on(5)
+elif sys.argv[1] == "off":
+    pdu.outlet_off(5)
+for outlet in (5, 1, 2, 4, 9, 14):
+    state = pdu.outlet_status(outlet)
+    print(outlet, pdu.get_outlet_name(outlet), {True: "ON", False: "off"}.get(state, "UNKNOWN"))
+pdu.disconnect()
+PY
+    ) 2>&1 | grep -v INFO
+}
 ```
 
-**Ending cold** (the CCD was cooled, or you are not sure): `libby modify sgwfs.nuvu.warmup
-1`, then read `libby show sgwfs.nuvu.warmupstatus` every minute or so until it starts with
-`ready to power off`. Only then `isconnected false` and power off. A warm-up gives up after
-30 minutes with `failed: <reason>`; if that happens, keep the camera powered and call the
-software team.
+Switch it on only with the bench operator's go, and wait 15 s before connecting. Keep it
+off for at least 5 minutes between power-ons. Treat `UNKNOWN` as on until it reads off.
+
+## Using the camera
+
+Two people: the **bench operator** owns the lens cap, the light and the bench and says *go*
+before every power-on; the **remote operator** runs the commands on hesperus. Run
+[Before the first session](startup.md#before-the-first-session) first, and keep
+`sight logs sgwfs_nuvu -f` open in a second terminal.
+
+The camera has no cooling yet, so **every power-on is under 3 minutes** from outlet on to
+outlet off. Plan the steps before switching on, and note the time you do.
+
+1. **Check nothing holds the camera and everything is off.**
+
+   ```bash
+   sight status sgwfs_nuvu                       # active
+   pgrep -a nuPixel                              # nothing
+   libby show sgwfs.nuvu.isconnected             # False
+   nuvu_outlet                                   # 5 Nuvu off, and every light outlet off
+   ```
+
+2. **Bench check, then power on.** The bench operator checks the lens cap is on (or the ND
+   filters are in place, for light), the room lights and light sources are off, and the
+   vents are clear, then says go.
+
+   ```bash
+   nuvu_outlet on                                # 5 Nuvu ON; note the time
+   sleep 15
+   ```
+
+3. **Connect and check.** Connecting takes 6 to 15 s.
+
+   ```bash
+   libby modify --timeout 60 sgwfs.nuvu.isconnected true
+   libby show sgwfs.nuvu.serialnumber            # SN06283454
+   libby show sgwfs.nuvu.targettemp              # 20 C, set by connect
+   libby show sgwfs.nuvu.emgain                  # 1
+   libby show sgwfs.nuvu.health                  # ok (unknown for the first 10 s)
+   libby show 'sgwfs.nuvu.%temp'                 # every temperature
+   ```
+
+   Stop (step 6) if the FPGA reads above 58 °C, the power supply above 42 °C, the heatsink
+   above 25 °C or the CCD below -25 °C.
+
+4. **Stream dark frames.**
+
+   ```bash
+   libby modify sgwfs.nuvu.shutter close
+   libby modify sgwfs.nuvu.exposuretime 1        # ms
+   libby modify sgwfs.nuvu.isstreaming true
+   libby show sgwfs.nuvu.streamstatus            # ok: 128x134 uint16 ..., frames rising
+   libby show sgwfs.nuvu.framerate               # about 505 Hz at 1 ms
+   ```
+
+   In atlas (`atlas --profile sight_nuvu`, see {doc}`atlas`) a dark frame has a median
+   near 3520 ADU (the bias) and a spread of about 11 ADU.
+
+5. **Change the exposure while streaming** and check each before the next.
+
+   ```bash
+   libby modify sgwfs.nuvu.exposuretime 10       # about 100 Hz
+   libby modify sgwfs.nuvu.exposuretime 100      # about 10 Hz
+   ```
+
+   Stop at once if any pixel (Max in atlas) passes 30000 ADU. If the 100 ms median is
+   more than 100 ADU above the 1 ms median, light is reaching the detector: stop and
+   check the cap and the room before going longer.
+
+6. **End warm and power off,** inside the 3 minutes.
+
+   ```bash
+   libby modify sgwfs.nuvu.isstreaming false
+   libby modify sgwfs.nuvu.safe 1
+   libby modify sgwfs.nuvu.isconnected false
+   nuvu_outlet off                               # 5 Nuvu off
+   ```
+
+If `health` turns to `tripped: ...`, the daemon has already made the camera safe: go to
+step 6 and power off. A trip does not switch the outlet.
+
+### First light
+
+Light is safe on this camera only at EM gain 1, which the warm config locks. Follow the
+steps above with these changes, and only after Phase 8 in {doc}`../nuvu_testing` has been
+run once:
+
+- The bench operator puts the ND filters in and starts with the source at its faintest.
+- Start at 1 ms and raise the exposure or the source in small steps, watching Max in atlas.
+- Aim for a peak about 4400 ADU above the bias (a quarter of the 17,700 ADU full well).
+- Stop (block the light, then `isstreaming false`) if Max passes 8800 ADU above the bias,
+  about 12,300 ADU.
+
+### Ending cold
+
+Only once the camera can be cooled: if the CCD was cooled, or you are not sure,
+`libby modify sgwfs.nuvu.warmup 1`, then read `libby show sgwfs.nuvu.warmupstatus` every
+minute or so until it starts with `ready to power off`. Only then `isconnected false` and
+power off. A warm-up gives up after 30 minutes with `failed: <reason>`; if that happens,
+keep the camera powered and call the software team.
 
 ## Keywords
 

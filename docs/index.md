@@ -37,6 +37,7 @@ contributing
 :caption: Operations
 
 operations/quickstart
+operations/startup
 operations/nuvu
 operations/atlas
 operations/bmc
