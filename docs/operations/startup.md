@@ -33,6 +33,10 @@ flowchart LR
    sight doctor
    ```
 
+   Two `FAIL` lines for `SIGHT_NPS1_PASSWORD` and `SIGHT_NPS_USERNAME` are expected until
+   the power daemon is set up for the bench PDU (see {doc}`power`); they do not affect the
+   camera. Any other `FAIL`: tell the software team before powering anything.
+
 3. **Check hesperus is ready for the camera.** Each line shows what you should see.
 
    ```bash
