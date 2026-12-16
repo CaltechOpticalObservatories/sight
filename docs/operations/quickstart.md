@@ -3,8 +3,9 @@
 Every SIGHT device is driven by one daemon running on hesperus. To control one, log in to
 hesperus and use two commands: `sight` starts, stops and inspects the daemons, and `libby`
 reads and writes their keywords. This page shows how to log in, explains how the daemons
-behave, and walks through a first session. The device pages that follow cover each daemon
-in detail. Read the one for your device before you change anything on it.
+behave, and walks through a first session. Before the first powered session of a day, run
+the checks in {doc}`startup`. The device pages that follow cover each daemon in detail.
+Read the one for your device before you change anything on it.
 
 ```mermaid
 flowchart LR
@@ -189,7 +190,7 @@ Leave every device you used in its safe state and say so to the next person:
 
 | Device | End of session |
 |---|---|
-| Camera | `safe`; if the CCD is cold, `warmup` and wait for `ready to power off` before anyone powers it off |
+| Camera | `safe`, `isconnected false`, outlet 5 off (see [Using the camera](nuvu.md#using-the-camera)); if the CCD is cold, `warmup` and wait for `ready to power off` before anyone powers it off |
 | Mirror | `zero 1` |
 | Power switch | Every outlet you switched on is back off, read back with `show` |
 
@@ -209,5 +210,6 @@ Leave the daemons running. Stopping one is for when another program needs the de
 
 ## See also
 
+- {doc}`startup`: checks before the first session of the day, and the end of the day
 - {doc}`index`: host setup, deploying and adding instances (admins)
 - {doc}`../rtc_build`: how hesperus and each device were built and tested
