@@ -46,8 +46,10 @@ Short form; the full rules and what enforces each are in {doc}`../nuvu_testing`.
    `warmup` and once `warmupstatus` reads `ready to power off`. `safe`,
    `isconnected false`, `sight stop` and a daemon restart do **not** warm it.
 3. **The camera starts cooling as soon as it is powered,** toward its stored -45 °C
-   target, until the daemon connects and sets 20 °C; its electronics heat up regardless.
-   Until the cooler is confirmed: keep each power-on under 3
+   target, and its electronics heat up. Connecting sets a 20 °C target, but on the bench
+   the CCD kept cooling at about 15 °C a minute after it (11 to -1 °C in the minute after
+   connecting, 2026-12-16), so do not rely on the target to stop it; the time limit and
+   the CCD's -25 °C limit do. Until the cooler is confirmed: keep each power-on under 3
    minutes, wait at least 5 minutes between power-ons, and end the step if the FPGA passes
    58 °C, the power supply 42 °C or the heatsink 25 °C. The daemon's health monitor trips
    at these limits too.
