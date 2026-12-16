@@ -180,7 +180,8 @@ Nothing here moves or powers anything.
 ## Viewing frames
 
 `atlas --profile sight_nuvu` shows the camera's frames live, with statistics and saving; it
-only reads the stream, so it is safe to open at any time. See {doc}`atlas`.
+only reads the stream, so it is safe to open at any time. The
+[atlas quickstart](atlas.md#quickstart) goes from login to live frames step by step.
 
 ## Ending a session
 
