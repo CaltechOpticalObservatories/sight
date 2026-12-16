@@ -14,3 +14,7 @@
 	path = src/sight/driver/nuvu
 	url = https://github.com/COO-Utilities/nuvu
 	branch = main
+[submodule "external/atlas"]
+	path = external/atlas
+	url = https://github.com/CaltechOpticalObservatories/atlas.git
+	branch = main
