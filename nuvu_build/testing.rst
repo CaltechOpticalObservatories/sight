@@ -292,8 +292,8 @@ Test phases
      - Gain ≤ 100; cap on
      - Not started
    * - 8. First light
-     - Faint source through ND to about 25% full well; orientation, linearity
-     - Gain 1; peak under 8800 ADU above bias
+     - See `Phase 8`_
+     - Gain 1; peak under 8800 ADU above bias (half full well)
      - Not started
    * - 9. Light with EM gain
      - Needs Nuvu's answer on safe EM output; scene ≤ 50 ADU at gain 1, then up to 100
@@ -589,6 +589,24 @@ first 10 s of frames at gain 1 to confirm no light reaches the CCD. Then, stream
 step; at once set ``emgain 1`` if it is more than 500 ADU.
 ``emgain`` back to 1 before ``warmup``.
 
+Phase 8
+-------
+
+Warm, EM gain 1 (locked by ``hardware.em_gain_limit: 1``), one power-on under 3 minutes. Full
+well at gain 1 is about 17,700 ADU above bias, so the target peak is about 4400 ADU above bias
+(a quarter) and the stop is 8800 ADU (a half). Peaks are read in atlas (Max) or a stream
+reader, against the 1 ms dark median taken first.
+
+1. ND filters in, source at its faintest and blocked. Connect, stream at 1 ms, read the dark
+   median (about 3520 ADU).
+2. Unblock the source. Raise the exposure (1, 2, 5, 10 ms), then the source, one step at a
+   time, reading Max at each.
+3. Stop at once (block the light, ``isstreaming false``) if Max passes 8800 ADU above the dark
+   median.
+4. At the target peak: check the image orientation against the bench (a known edge or mask),
+   then the median of a lit region at two exposures for linearity.
+5. Block the light, ``safe``, ``isconnected false``, outlet off.
+
 Before a session
 ================
 
@@ -618,8 +636,9 @@ light off; abort procedure at hand.
 Camera power
 ============
 
-The PDU is reached over ``enp100s0``. Its address is set by hand and is **lost on every
-reboot** (netplan does not cover this interface). Restore it with:
+The PDU is reached over ``enp100s0`` at 192.168.1.10/24, set by
+``/etc/netplan/60-bench-enp100s0.yaml`` (matched by MAC since 2026-12-09). If
+``ip -4 addr show enp100s0`` shows no address, restore it with:
 
 .. code-block:: bash
 
