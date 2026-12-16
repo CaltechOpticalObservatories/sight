@@ -71,7 +71,9 @@ Short form; the full rules and what enforces each are in {doc}`../nuvu_testing`.
 
 The camera is on **outlet 5** of the bench PDU at 192.168.1.11. The `sgpower_nps1` daemon
 does not drive that PDU yet (see {doc}`power`), so switch it with the `wti_nps` library
-that `hespy` already has. Paste this function into your shell once per login:
+that `hespy` already has. On hesperus, `hespy` has this as the command `nuvu_outlet`
+(`~/.local/bin/nuvu_outlet`; a shell opened before that existed needs the full path). To
+recreate it, or to use it in another account, paste this function into the shell:
 
 ```bash
 nuvu_outlet() {   # status, on or off; prints the camera and light outlets afterwards
@@ -103,6 +105,10 @@ Two people: the **bench operator** owns the lens cap, the light and the bench an
 before every power-on; the **remote operator** runs the commands on hesperus. Run
 [Before the first session](startup.md#before-the-first-session) first, and keep
 `sight logs sgwfs_nuvu -f` open in a second terminal.
+
+Send `libby` commands from one terminal, one at a time, and wait for each to return. The
+daemon handles one request at a time, so a request from elsewhere while it connects (about
+6 s) or starts streaming waits, and can time out.
 
 The camera has no cooling yet, so **every power-on is under 3 minutes** from outlet on to
 outlet off. Plan the steps before switching on, and note the time you do.
@@ -146,11 +152,13 @@ outlet off. Plan the steps before switching on, and note the time you do.
    libby modify sgwfs.nuvu.exposuretime 1        # ms
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus            # ok: 128x134 uint16 ..., frames rising
-   libby show sgwfs.nuvu.framerate               # about 505 Hz at 1 ms
+   libby show sgwfs.nuvu.framerate               # about 505 Hz at 1 ms, after a second or two
    ```
 
-   In atlas (`atlas --profile sight_nuvu`, see {doc}`atlas`) a dark frame has a median
-   near 3520 ADU (the bias) and a spread of about 11 ADU.
+   In atlas (`atlas --profile sight_nuvu`, connected to `nuvu_frame` as {doc}`atlas`
+   describes) the frame count climbs, and a dark frame has a median near 3520 ADU (the
+   bias) and a spread of about 11 ADU. Its statistics update once a second, so hold each
+   setting for a few seconds before reading them.
 
 5. **Change the exposure while streaming** and check each before the next.
 
@@ -290,7 +298,8 @@ libby show sgwfs.nuvu.streamstatus               # ok, idle, missing, incompatib
 ```
 
 - Watch the frames with atlas: `atlas --profile sight_nuvu` (see {doc}`atlas`). A MILK
-  tool (`milk-streamCTRL`) or the ImageStreamIO Python bindings also read the stream.
+  tool (`milk-streamCTRL`) or the ImageStreamIO Python bindings also read the stream;
+  pyMilk needs `MILK_SHM_DIR=/milk/shm` in its environment, which the `hespy` shell sets.
   **Never write to it, and never delete the file by hand**: use
   `libby modify sgwfs.nuvu.streamcleanup 1`, which stops streaming first.
 - If neither `MILK_SHM_DIR` nor `/milk/shm` exists, the stream would land in the daemon's

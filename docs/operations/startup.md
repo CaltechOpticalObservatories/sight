@@ -54,7 +54,7 @@ flowchart LR
 
    ```bash
    sight status                     # sgwfs_nuvu: active
-   libby list sgwfs.%               # lists the camera keywords
+   libby list sgwfs.%               # sgwfs.nuvu: the broker and the camera daemon answer
    ```
 
    If `sgwfs_nuvu` is `inactive`, start it and check it answers (with the camera off it
