@@ -9,6 +9,7 @@ laser guide star adaptive optics relay for the Palomar 200-inch telescope.
 | --- | --- |
 | `src/sight/` | The `sight` Python package: the daemon base classes |
 | `src/sight/driver/` | Device drivers, as git submodules from [COO-Utilities](https://github.com/COO-Utilities) |
+| `external/atlas/` | The [atlas](https://github.com/CaltechOpticalObservatories/atlas) image viewer, as a git submodule; `src/sight/atlas_profiles/` holds its SIGHT profiles |
 | `daemons/<group>/` | Daemon scripts, one per device type, grouped by libby group (`sgpower`, ...) |
 | `config/<group>/` | One YAML config per daemon instance; `config/example/` has annotated templates |
 | `tests/` | Tests for the package and daemons, run against simulated hardware |
@@ -18,7 +19,7 @@ laser guide star adaptive optics relay for the Palomar 200-inch telescope.
 | `bmc_build/` | BMC kilo-DM deformable mirror: SDK install, bring-up scripts, tests |
 | `fsm_build/` | Fast steering mirrors on the Galil controller: build outline and tests |
 | `tox.ini` | Test, lint and docs environments |
-| `.github/workflows/` | Tests, lint and package build on every push and PR; the docs build, published to GitHub Pages from `main`; a nightly PR that moves the driver submodules to their latest commits |
+| `.github/workflows/` | Tests, lint and package build on every push and PR; the docs build, published to GitHub Pages from `main`; a nightly PR that moves the submodules to their latest commits |
 
 ## Instrument control software
 
@@ -53,9 +54,10 @@ To start using the daemons on hesperus, read the
 
 ### Setting up
 
-Clone with the driver submodules, then build the environment with
+Clone with the submodules, then build the environment with
 [uv](https://docs.astral.sh/uv/). `--all-packages` also installs each driver
-under its own name (`pdu`, `bmc_dm`, `galil`, `nuvu`) with its dependencies:
+under its own name (`pdu`, `bmc_dm`, `galil`, `nuvu`) and the `atlas` viewer,
+with their dependencies:
 
 ```bash
 git clone --recurse-submodules https://github.com/CaltechOpticalObservatories/sight.git

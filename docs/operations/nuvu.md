@@ -97,6 +97,7 @@ libby modify sgwfs.nuvu.shutter close
 libby modify sgwfs.nuvu.exposuretime 10          # ms
 libby modify sgwfs.nuvu.isstreaming true
 libby show sgwfs.nuvu.streamstatus               # ok: 128x134 uint16, frames rising
+# Watch the frames: atlas --profile sight_nuvu, then Tools > Shared Memory > Connect
 libby show sgwfs.nuvu.framerate                  # read the rate measured from the stream
 libby modify sgwfs.nuvu.isstreaming false
 
@@ -207,11 +208,15 @@ df -h /milk/shm                                  # check the tmpfs is mounted
 libby show sgwfs.nuvu.streamstatus               # ok, idle, missing, incompatible or unavailable
 ```
 
-- Read the stream with a MILK tool (`milk-streamCTRL`) or the ImageStreamIO Python
-  bindings. **Never write to it, and never delete the file by hand**: use
+- Watch the frames with atlas: `atlas --profile sight_nuvu` (see {doc}`atlas`). A MILK
+  tool (`milk-streamCTRL`) or the ImageStreamIO Python bindings also read the stream.
+  **Never write to it, and never delete the file by hand**: use
   `libby modify sgwfs.nuvu.streamcleanup 1`, which stops streaming first.
-- If `/milk/shm` is not mounted, streams would land in `/tmp` and `streamstatus` reads
-  `unavailable`. Ask the software team to remount it (see {doc}`../software_build`).
+- If neither `MILK_SHM_DIR` nor `/milk/shm` exists, the stream would land in the daemon's
+  private `/tmp`, where no reader sees it. The daemon refuses `isstreaming true` and
+  `streamstatus` reads `unavailable`. Ask the software team to mount the tmpfs (see
+  {doc}`../software_build`), then `sight restart sgwfs_nuvu`. `df -h /milk/shm` must show
+  `tmpfs`; a plain directory works but puts the stream on disk.
 - The camera does not count dropped frames: compare `framerate` with
   `nominalframerate` (3 to 6% loss is normal today).
 
@@ -239,6 +244,7 @@ scripts respect it; NuPixel and CACAO do not, so stopping the daemon first is es
 | `while the detector warms up for power-off` | A warm-up is running; wait for `warmupstatus` |
 | `below limits.min_target_temp` | The target is colder than `mintargettemp` allows |
 | `still outside the limits: ...` | `healthreset` before the temperatures recovered; wait |
+| `streams would go to /tmp, ...` | `/milk/shm` is missing; see [Frames and shared memory](#frames-and-shared-memory) |
 | `grabber stopped: ...` | edttake exited; read `streamingerror` and the log, then `isstreaming true` again |
 | Connect refused, naming a lock file | Another program holds the camera; find it with `fuser -v /dev/pdv0_*` |
 
