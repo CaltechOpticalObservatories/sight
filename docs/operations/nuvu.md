@@ -38,13 +38,16 @@ stateDiagram-v2
 Short form; the full rules and what enforces each are in {doc}`../nuvu_testing`.
 
 1. **Light plus EM gain is the one way to destroy the detector.** Keep the lens cap on and
-   the room dark unless the work needs light. Start at EM gain 1, raise it by at most 2.5x
-   per step, stay below 1000. Watch the peak in a stream reader whenever there is light.
+   the room dark unless the work needs light. While the camera runs warm, the config locks
+   EM gain at 1 (`emgainlimit`). Once it can be cooled: start at 1, raise it by at most
+   2.5x per step, stay below 1000. Watch the peak in a stream reader whenever there is
+   light.
 2. **Never let a cold detector warm up by itself.** Below -60 °C, power off only after
    `warmup` and once `warmupstatus` reads `ready to power off`. `safe`,
    `isconnected false`, `sight stop` and a daemon restart do **not** warm it.
-3. **The camera starts cooling as soon as it is powered,** toward its stored target, and
-   its electronics heat up. Until the cooler is confirmed: keep each power-on under 3
+3. **The camera starts cooling as soon as it is powered,** toward its stored -45 °C
+   target, until the daemon connects and sets 20 °C; its electronics heat up regardless.
+   Until the cooler is confirmed: keep each power-on under 3
    minutes, wait at least 5 minutes between power-ons, and end the step if the FPGA passes
    58 °C, the power supply 42 °C or the heatsink 25 °C. The daemon's health monitor trips
    at these limits too.
@@ -122,7 +125,7 @@ software team.
 
 | Keyword | Does |
 |---|---|
-| `isconnected` | `true` connects (loads the EDT config, checks the serial number, loads readout mode 1); `false` makes the camera safe and closes it |
+| `isconnected` | `true` connects (loads the EDT config, checks the serial number, loads readout mode 1, sets the 20 °C connect target and closes again if the camera refuses it); `false` makes the camera safe and closes it |
 | `safe` | Stops acquisition and streaming, EM gain to its minimum, shutter closed. Does not warm the detector |
 | `shutdown` | Makes the camera safe, closes it and stops the daemon |
 | `status` | The driver's status as a `(code, message)` string |
@@ -145,7 +148,7 @@ software team.
 |---|---|
 | `exposuretime`, `waitingtime` | ms; change while streaming |
 | `shutter` | `open`, `close` or `auto`; changes while streaming |
-| `readoutmode`, `readoutmodes` | Mode number and the list. A change takes about 5 s, restarts streaming and resets EM gain, analog gain and offset |
+| `readoutmode`, `readoutmodes` | Mode number and the list. A change takes about 5 s, restarts streaming and resets EM gain, analog gain and offset; the driver zeroes the EM gain register after each load and checks it reads back 0 |
 | `readouttime`, `nominalframerate` | What the current settings give |
 | `triggermode` | `internal`, or an external mode such as `ext_low_high`. Restarts streaming |
 
@@ -153,7 +156,7 @@ software team.
 
 | Keyword | Does |
 |---|---|
-| `emgain` | Calibrated EM gain. Refused above `emgainlimit` (1000), above its minimum while the CCD is warmer than `emgainmaxccdtemp` (-30 °C), and during a warm-up or a trip |
+| `emgain` | Calibrated EM gain. Refused above `emgainlimit` (1 while warm; Nuvu's ceiling is 1000), above its minimum while the CCD is warmer than `emgainmaxccdtemp` (-30 °C), and during a warm-up or a trip |
 | `emgaincoldguard` | `false` lifts the warm-CCD refusal. It is logged, and every connect turns it back on. Do not change it without the software team |
 | `analoggain`, `analogoffset` | Restart streaming |
 
@@ -262,7 +265,8 @@ scripts respect it; NuPixel and CACAO do not, so stopping the daemon first is es
 ## Config
 
 `config/sgwfs/sgwfs_nuvu.yaml`, deployed to `/etc/sight/sgwfs_nuvu.yaml`. It holds the
-expected serial number, EM gain limits, the temperature limits and trip target, the
+expected serial number, EM gain limits, the temperature limits, the connect, trip and
+warm-up targets (20 °C while the camera has no coolant), the
 monitor period and the grabber paths. The daemon reads it only at start: after changing a
 key, `sight deploy --force sgwfs_nuvu` (this replaces the host's copy with the repo's) and
 `sight restart sgwfs_nuvu`.

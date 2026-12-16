@@ -128,15 +128,18 @@ Safety rules
     ``sight stop`` and a daemon restart do not warm it. An emergency power-off is allowed,
     followed by at least 5 minutes off.
 4.  **The camera starts cooling as soon as it is powered**, toward its stored target
-    (-44.99 °C). A connect writes no temperature (the SDK set -60 °C on every connect; the
-    serial driver does not): only ``targettemp`` changes the target. Until Phase 5, keep each power-on under
+    (-44.99 °C), and does not keep a target through a power-off (2026-12-08: -55 °C set,
+    -44.99 °C read at the next power-on). Every connect therefore sets
+    ``limits.connect_target_temp`` (20 °C on the bench), so the cooler does not pump heat
+    into a heatsink with no coolant; a camera that refuses it is made safe and closed. Check
+    ``targettemp`` reads 20 after connecting. Until Phase 5, keep each power-on under
     3 minutes with at least 5 minutes off, and read the CCD before every power-off. With no
     cooler attached, end the step (``safe``, ``isconnected false``, outlet 5 off) if the
     FPGA passes 58 °C, the power supply 42 °C or the heatsink 25 °C: working limits just
     above the hottest readings of 2026-12-08, not Nuvu's. Measured: CCD about 12 °C/min in
     the first minute, about 4 °C/min after 4 minutes; FPGA +18 °C in 4 minutes idle and
-    +23 °C in 3 minutes streaming, still rising. ``warmup`` while warm sets the target to
-    -55 °C, so the camera keeps cooling if left powered.
+    +23 °C in 3 minutes streaming, still rising. ``warmup`` sets ``hardware.warmup_target_temp``
+    (20 °C on the bench; the driver's default is -55 °C, which cools a warm camera).
 5.  **One process owns the camera.** The daemon holds the channel lock
     ``/run/lock/nuvu_pdv0_0.lock`` while connected; ``status.py`` and the bench tools take it
     too and refuse while it is held. NuPixel and CACAO do not: stop the daemon
@@ -151,8 +154,9 @@ Safety rules
 9.  **Environment:** 50 mm clear around the vents; ambient at most 30 °C (0 to 20 °C for
     full spec). Watch for condensation.
 10. Calibrated EM gain works only from -80 to -30 °C. The raw EM gain register is only
-    ever set to 0, the minimum, which the camera takes warm or cold. A readout mode change
-    resets EM gain, analog gain and offset.
+    ever set to 0, the minimum, which the camera takes warm or cold. A readout mode load
+    applies the mode's own EM gain and resets analog gain and offset; the driver zeroes the
+    EM gain register after every load and fails the load unless it reads back 0.
 
 What enforces them
 ------------------
@@ -165,8 +169,11 @@ What enforces them
      - Where
      - Behaviour
    * - EM gain limit
-     - driver (config ``hardware.em_gain_limit``, 1000)
+     - driver (config ``hardware.em_gain_limit``: 1 for the warm MVP, Nuvu's ceiling 1000)
      - Calibrated gain above it refused; the raw register is only set to 0
+   * - EM gain after a mode load
+     - driver; ``readoutmode``, connect
+     - The raw EM gain register is zeroed after every readout mode load and read back; a load that does not read 0 fails, and streaming stays stopped
    * - Cold guard
      - driver; ``emgaincoldguard``
      - EM gain above minimum refused while the CCD is warmer than ``emgainmaxccdtemp`` (-30 °C) or unreadable. Switching it off is logged; every connect restores the config
@@ -176,9 +183,12 @@ What enforces them
    * - Target floor
      - daemon; ``mintargettemp``
      - ``targettemp`` below ``limits.min_target_temp`` (-60 °C air, -65 °C liquid) refused
+   * - Connect target
+     - daemon (config ``limits.connect_target_temp``, 20 °C on the bench)
+     - Set on every connect, the warmer of it and the trip target while tripped; a camera that refuses it is made safe and closed
    * - Warm-up
      - daemon; ``warmup``, ``warmupstatus``
-     - Stops streaming, makes the camera safe, sets a -55 °C target, and says ready only when the CCD is at or above the safe shutdown temperature; cooling, EM gain and streaming are refused meanwhile. Gives up after 30 minutes
+     - Stops streaming, makes the camera safe, sets ``hardware.warmup_target_temp`` (20 °C on the bench), and says ready only when the CCD is at or above the safe shutdown temperature; cooling, EM gain and streaming are refused meanwhile. Gives up after 30 minutes
    * - Temperature limits
      - daemon; ``health``, ``healthreset``, ``temperaturelimits``, ``triptargettemp``
      - Temperatures read every ``monitor.temperature_period_s`` (10 s). One outside ``limits.temperatures`` makes the camera safe, raises the target to ``triptargettemp`` (``limits.trip_target_temp``) unless it is already warmer, and trips ``health``; streaming, EM gain above minimum and a colder target are refused until ``healthreset`` finds every reading inside. A reconnect keeps the trip; a daemon restart clears it
@@ -259,11 +269,11 @@ Test phases
      - Passed 2026-12-09 with the serial driver and the patched edttake (``README.rst``, section 5); see `Serial driver results (2026-12-08 and 09)`_. Round 1 blocked 2026-12-04
    * - 3. Dark frames, warm
      - See `Phase 3`_
-     - Gain 1; cap on; under 3 min per power-on
+     - Gain 1; cap on; target 20 °C; under 3 min per power-on
      - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 4. Edge cases
      - See `Phase 4`_
-     - Gain 1; cap on; under 3 min per power-on
+     - Gain 1; cap on; target 20 °C; three power-ons, each under 3 min
      - Passed 2026-11-03 with the bring-up scripts; through the daemon next
    * - 4b. Health trip
      - See `Phase 4b`_
@@ -445,8 +455,11 @@ written. Each step was scripted with a 3 minute powered limit and temperature st
 Phase 3
 -------
 
+Cap on and the health monitor deployed. After connecting:
+
 .. code-block:: bash
 
+   libby show sgwfs.nuvu.targettemp                # 20, set by connect
    libby modify sgwfs.nuvu.shutter close
    libby modify sgwfs.nuvu.exposuretime 1          # then 10, 100, 1000 ms, while streaming
    libby modify sgwfs.nuvu.isstreaming true
@@ -459,29 +472,45 @@ warm, not even to see it refused; the daemon's tests cover the cold guard. A MIL
 (``milk-streamCTRL`` or ``ImageStreamIO``) on ``nuvu_frame`` should see the frame counter
 advance and dark frames near bias.
 
+Check each exposure before the next, and stop (``isstreaming false``, ``safe``) if any pixel
+passes 30000 ADU, about half the range, so nothing comes near saturation. Skip 1000 ms if the
+100 ms median is already more than 100 ADU above the 1 ms bias, which would put 1000 ms
+above 1000 ADU: check the cap and the room lights first.
+
 Phase 4
 -------
 
-While streaming at gain 1:
+Three power-ons, each under 3 minutes with at least 5 minutes off, cap on, ``targettemp``
+reading 20 after connecting, streaming at gain 1. Every readout mode here is an EM mode
+(``readoutmodes``); a load zeroes the EM gain register and is refused unless it reads back 0.
+
+Power-on 1, readout modes:
 
 - ``readoutmode 2``, then ``1``: the grabber restarts each time.
 - **20 MHz readout:** ``readoutmode 4``, ``5`` and ``6`` in turn, then back to ``1``. For each,
   record ``readouttime``, ``nominalframerate`` and the rate of the frame count in
-  ``streamstatus``, and check that ``emgain`` still reads 1 (a mode load resets the gains
-  and offset). The driver applies mode 1's sequencer uploads (the 128x134 line readout,
+  ``streamstatus``, and check that ``emgain`` reads 1. Stop on a refused load, stripes or a
+  frame that is not 128x134. The driver applies mode 1's sequencer uploads (the 128x134 line readout,
   recorded from the SDK) after every load; that the SDK sends the same for these modes is
   unchecked, so also check that a frame is 128x134 with its mean near bias and no stripes.
   Full frame at 20 MHz is estimated at about 1 kHz against the 1.8 kHz of RID 53;
   subwindow, cropped-sensor mode and binning, which would close the gap, need sequencer
   values from Nuvu.
+
+Power-on 2, refusals and the grabber:
+
 - An exposure the camera refuses: the reply says why; streaming continues.
 - ``streamcleanup``: streaming stops and ``streamstatus`` says missing; ``isstreaming true``
   makes a fresh stream.
 - ``kill -INT`` edttake (``pgrep -a edttake``): ``streamingerror`` names the exit,
   ``isacquiring`` is false and the stream is gone.
+
+Power-on 3, losing the daemon and the power:
+
 - ``kill -9`` the daemon: the unit stops edttake with it (same cgroup), restarts the daemon
   within 5 s and it reconnects; the camera is idle until streaming is started again.
-- Outlet 5 off while streaming (bench operator's go): note what edttake, ``streamingerror``
+- Outlet 5 off while streaming (bench operator's go), only with ``ccdtemp`` at 10 °C or
+  warmer, so the CCD is not left cold without power: note what edttake, ``streamingerror``
   and the log say; then ``isconnected false``.
 
 Phase 4b
@@ -553,8 +582,11 @@ Check on the hardware: ``warmup`` returns at once, and the camera keeps warming 
 Phase 7
 -------
 
-At -60 °C, cap on, streaming: ``emgain`` 1, 2, 5, 10, 20, 50, 100, reading the peak above
-bias in a stream reader at each step; stop if it is more than a few hundred ADU.
+Before the round, raise ``hardware.em_gain_limit`` from 1 to 100 in ``/etc/sight/sgwfs_nuvu.yaml``
+(sudo), so the driver refuses anything above the round's highest step. At -60 °C, cap on,
+first 10 s of frames at gain 1 to confirm no light reaches the CCD. Then, streaming:
+``emgain`` 1, 2, 5, 10, 20, 50, 100, reading the peak above bias in a stream reader at each
+step; at once set ``emgain 1`` if it is more than 500 ADU.
 ``emgain`` back to 1 before ``warmup``.
 
 Before a session
