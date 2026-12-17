@@ -3,7 +3,8 @@
 The checks to run before the first device session of the day, and how to leave hesperus at
 the end of it. Nothing on this page powers or moves a device. For logging in and the
 `sight` and `libby` commands, see {doc}`quickstart`; for a camera session, see
-[Using the camera](nuvu.md#using-the-camera).
+[Using the camera](nuvu.md#using-the-camera); for a mirror session, see
+[Start of day](bmc.md#start-of-day).
 
 ```mermaid
 flowchart LR
@@ -53,8 +54,9 @@ flowchart LR
 4. **Check the daemons run and the broker answers.**
 
    ```bash
-   sight status                     # sgwfs_nuvu: active
+   sight status                     # sgwfs_nuvu and sgdm_bmc: active
    libby list sgwfs.%               # sgwfs.nuvu: the broker and the camera daemon answer
+   libby show sgdm.bmc.status       # zeroed: the mirror daemon holds the mirror at 0 V
    ```
 
    If `sgwfs_nuvu` is `inactive`, start it and check it answers (with the camera off it
@@ -64,6 +66,17 @@ flowchart LR
    sight start sgwfs_nuvu
    libby show sgwfs.nuvu.isconnected    # False
    ```
+
+   If `sgdm_bmc` is `inactive`, start it. It connects to the mirror's card and sends
+   nothing:
+
+   ```bash
+   sight start sgdm_bmc
+   libby show sgdm.bmc.status       # zeroed
+   ```
+
+   If the mirror's `status` reads anything but `zeroed`, follow
+   [Check the daemon](bmc.md#check-the-daemon) before anyone works on the mirror.
 
 5. **Note the deployed version** for your log, so results can be matched to the code:
 
