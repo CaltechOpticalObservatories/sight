@@ -34,6 +34,10 @@ flowchart LR
    sight doctor
    ```
 
+   Two `FAIL` lines for `SIGHT_NPS1_PASSWORD` and `SIGHT_NPS_USERNAME` are expected until
+   the power daemon is set up for the bench PDU (see {doc}`power`); they do not affect the
+   camera. Any other `FAIL`: tell the software team before powering anything.
+
 3. **Check hesperus is ready for the camera.** Each line shows what you should see.
 
    ```bash
@@ -51,7 +55,7 @@ flowchart LR
 
    ```bash
    sight status                     # sgwfs_nuvu and sgdm_bmc: active
-   libby list sgwfs.%               # lists the camera keywords
+   libby list sgwfs.%               # sgwfs.nuvu: the broker and the camera daemon answer
    libby show sgdm.bmc.status       # zeroed: the mirror daemon holds the mirror at 0 V
    ```
 
