@@ -110,10 +110,14 @@ before every power-on; the **remote operator** runs the commands on hesperus. Ru
 
 Send `libby` commands from one terminal, one at a time, and wait for each to return. The
 daemon handles one request at a time, so a request from elsewhere while it connects (about
-6 s) or starts streaming waits, and can time out.
+14 s) or starts streaming waits, and can time out.
 
 The camera has no cooling yet, so **every power-on is under 3 minutes** from outlet on to
 outlet off. Plan the steps before switching on, and note the time you do.
+
+Change only the shutter, the exposure and streaming in these sessions. Leave `emgain`,
+`emgaincoldguard`, `analoggain`, `analogoffset` and `readoutmode` alone; a readout mode load
+is where the camera's ADC resync fault (step 3) came from.
 
 1. **Check nothing holds the camera and everything is off.**
 
@@ -133,7 +137,7 @@ outlet off. Plan the steps before switching on, and note the time you do.
    sleep 15
    ```
 
-3. **Connect and check.** Connecting takes 6 to 15 s.
+3. **Connect and check.** Connecting takes about 14 s.
 
    ```bash
    libby modify --timeout 60 sgwfs.nuvu.isconnected true
@@ -147,6 +151,11 @@ outlet off. Plan the steps before switching on, and note the time you do.
    Stop (step 6) if the FPGA reads above 58 °C, the power supply above 42 °C, the heatsink
    above 25 °C or the CCD below -25 °C.
 
+   If the connect fails and the log shows `'ld 1': camera answered ERROR: ... Unable to
+   resync ads5263 clock`, the camera's firmware could not sync its ADC (seen once in five
+   connects). Power off, wait the full 5 minutes and try once more. If it fails again, stop
+   and tell the software team.
+
 4. **Stream dark frames.**
 
    ```bash
@@ -154,7 +163,7 @@ outlet off. Plan the steps before switching on, and note the time you do.
    libby modify sgwfs.nuvu.exposuretime 1        # ms
    libby modify sgwfs.nuvu.isstreaming true
    libby show sgwfs.nuvu.streamstatus            # ok: 128x134 uint16 ..., frames rising
-   libby show sgwfs.nuvu.framerate               # about 505 Hz at 1 ms, after a second or two
+   libby show sgwfs.nuvu.framerate               # about 515 Hz at 1 ms, after a second or two
    ```
 
    In atlas (`atlas --profile sight_nuvu`, connected to `nuvu_frame` as {doc}`atlas`
@@ -166,8 +175,11 @@ outlet off. Plan the steps before switching on, and note the time you do.
 
    ```bash
    libby modify sgwfs.nuvu.exposuretime 10       # about 100 Hz
-   libby modify sgwfs.nuvu.exposuretime 100      # about 10 Hz
+   libby modify sgwfs.nuvu.exposuretime 100      # about 10 Hz, median up about 60 ADU
+   libby modify sgwfs.nuvu.exposuretime 1        # back to about 515 Hz
    ```
+
+   100 ms is the longest exposure run on the camera so far; stay at or below it.
 
    Stop at once if any pixel (Max in atlas) passes 30000 ADU. If the 100 ms median is
    more than 100 ADU above the 1 ms median, light is reaching the detector: stop and
