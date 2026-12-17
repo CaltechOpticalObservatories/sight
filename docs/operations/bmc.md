@@ -153,15 +153,19 @@ it is not added to the bias. Two layouts work:
 | `.npy`, 28 x 28 | A surface, each cell placed as `actuator_map.txt` in the driver folder lays it out |
 | `.npy` or `.txt`, 648 values | A vector in actuator order, index 0 to 647 |
 
-Copy the file to hesperus, then load it by its absolute path (`~` expands to one):
+Copy the file into `/var/lib/sight/bmc/files/` on hesperus, then load it by its absolute
+path:
 
 ```bash
-ssh hespy@sight.caltech.edu mkdir -p shapes             # once, from your own machine
-scp my_shape.npy hespy@sight.caltech.edu:shapes/
-libby modify sgdm.bmc.shape ~/shapes/my_shape.npy
+scp my_shape.npy hespy@sight.caltech.edu:/var/lib/sight/bmc/files/   # from your own machine
+libby modify sgdm.bmc.shape /var/lib/sight/bmc/files/my_shape.npy
 libby show sgdm.bmc.lastcommand                         # the file, and how many values were clipped
 libby modify sgdm.bmc.saveshape '{"name": "my_shape", "note": "why"}'   # keep it by name
 ```
+
+The daemon cannot read home folders or `/tmp`: a file in `~` is refused with "Permission
+denied" or "not found". Use `/var/lib/sight/bmc/files/`, or any folder outside `/home` and
+`/tmp` that hespy can read.
 
 - **Check the orientation of every new file** on the pupil camera before trusting it, as
   first-session check 4 does with the F. The `.txt` files in the driver's `flats/` folder
@@ -189,7 +193,7 @@ If you leave a shape on overnight instead, expect the daily restart below to zer
 |---|---|---|
 | Daily system update, between about 06:00 and 07:00 UTC (22:00 to 23:00 Pacific) | It restarts the message broker, which restarts every daemon. The mirror ramps to zero and the daemon comes back `zeroed` | `restore 1` brings the shape back |
 | hesperus reboots cleanly | Same: ramp to zero, the daemon starts at boot `zeroed` | `restore 1` |
-| The daemon crashes | It cannot ramp; the box keeps the shape. systemd restarts it within 5 s as `unconfirmed` | Answer `held`, see [After a crash](#after-a-crash) |
+| The daemon crashes | It cannot ramp; the box keeps the shape. systemd restarts it after 5 s, and it answers as `unconfirmed` about 10 s after the crash | Answer `held`, see [After a crash](#after-a-crash) |
 | Power cut to the driver box | The mirror drops to 0 V; the daemon cannot see it | `zero 1`, then carry on |
 
 ## When something goes wrong
@@ -202,7 +206,8 @@ If you leave a shape on overnight instead, expect the daily restart below to zer
 | "the last session did not close cleanly" | The daemon crashed holding a shape | `held saved` or `held zero`, see [After a crash](#after-a-crash) |
 | "shape '...' exists already" on `saveshape` | Saved shapes are never overwritten | Pick a new name |
 | A command is accepted but the pupil does not change | The driver box is off, or the camera is not looking at the mirror | Check the box's front panel |
-| `libby` times out | The daemon is not answering | `sight status sgdm_bmc`, then `sight restart sgdm_bmc` (ramps to zero first) |
+| "request timed out", once | The daemon was restarting, or another `libby` command started at the same moment. The command may still have reached the mirror | `libby show sgdm.bmc.status` before repeating it |
+| "request timed out", every time | The daemon is not answering | `sight status sgdm_bmc`, then `sight restart sgdm_bmc` (ramps to zero first) |
 | The mirror is at zero and you did not zero it | The daily restart, or a reboot | `restore 1` |
 
 When reporting a problem to the software team, include the command, what it printed and the
@@ -229,7 +234,7 @@ the results to the software team. Checks 12 and 13 need someone from software pr
 | 9 | Routine | `routine '{"name": "flash_edge"}'`, then `routinestop 1` | The edge flashes; after the stop the pupil is back on `inst` |
 | 10 | Save and restore | `flatten 1`, `saveshape '{"name": "accept_test"}'`, `zero 1`, `shape accept_test` | The flat comes back |
 | 11 | Restart | `flatten 1`, `sight restart sgdm_bmc`, then `restore 1` | The restart ramps to zero; `restore` brings the flat back |
-| 12 | Crash, box on | With software: `flatten 1`, kill the daemon with `kill -9` (systemd restarts it within 5 s) | Before anything else, the pupil still shows the flat and `mirrorstate` reads `unconfirmed`. Then `held saved` and `zero 1` ramp down smoothly |
+| 12 | Crash, box on | With software: `flatten 1`, kill the daemon with `kill -9` (it answers again after about 10 s) | Before anything else, the pupil still shows the flat and `mirrorstate` reads `unconfirmed`. Then `held saved` and `zero 1` ramp down smoothly |
 | 13 | Crash, box power-cycled | With software: `bias zero`, `poke 309,0.05`, `kill -9` and within 5 s `sight stop sgdm_bmc` (so systemd does not restart it), driver box off and on, `sight start sgdm_bmc`, then `held zero` | After the power cycle the pupil is at zero and `mirrorstate` reads `unconfirmed`; `held zero` changes nothing you can see |
 
 ## In more detail
@@ -299,6 +304,14 @@ stateDiagram-v2
 
 Every routine and pattern is checked against the guard before anything moves.
 
+**From scripts.** Every `libby` command uses the same client name by default, so two
+commands started at the same instant (scripts running in parallel, or a script beside a
+terminal) can time out. Give each script its own name, after the subcommand:
+
+```bash
+libby modify --self-id align_script sgdm.bmc.zernike "4,0.02"
+```
+
 ### Readbacks
 
 | Keyword | Says |
@@ -356,5 +369,5 @@ release), or after a crash the shape still held.
 |---|---|
 | `config/sgdm/sgdm_bmc.yaml` → `/etc/sight/sgdm_bmc.yaml` | Guard, ramp, card, hand-off route and paths. Read at start: `sight restart sgdm_bmc` after a change |
 | `src/sight/driver/bmc_dm/configs/sight/` | The driver config: BMC profile, actuator map, flats, soft limits, versioned shapes |
-| `/var/lib/sight/bmc/` | `last_command.npy`, the restore point `restore_point.npy`, and `shapes/` written by `saveshape` |
+| `/var/lib/sight/bmc/` | `last_command.npy`, the restore point `restore_point.npy`, `shapes/` written by `saveshape`, and `files/` for shape files you copy in |
 | `/var/log/sight/sgdm_bmc/commands_<date>.jsonl` | Every command, one line each |
