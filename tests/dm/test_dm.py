@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import yaml
 from bmc_dm import LAST_COMMAND_FILE, DMConfig
+from dm_keywords import KEYWORDS
 from dm_shapes import PATTERNS, ROUTINES
 from fake_bmc import SIGHT_CONFIG, FakeBmcDm, ltest_output, write_ltest
 from keyword_client import Started, get, keywords, put, wait_for
@@ -91,6 +92,8 @@ def test_every_keyword_says_what_it_takes(started: Started, tmp_path: pathlib.Pa
     assert described["pattern"]["fields"]["name"]["description"] == ", ".join(PATTERNS)
     assert described["routine"]["fields"]["name"]["description"] == ", ".join(ROUTINES)
     assert str(tmp_path / "state" / "files") in described["shape"]["description"]
+    # lasterror and uptime are libby's own
+    assert set(described) - {"lasterror", "uptime"} == set(KEYWORDS)
 
 
 def test_flatten_ramps_to_the_default_flat(started: Started, tmp_path: pathlib.Path) -> None:
