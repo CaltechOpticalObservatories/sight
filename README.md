@@ -39,9 +39,9 @@ the FSM daemon is not yet.
 
 | Daemon | Driver | Hardware | Instances |
 | --- | --- | --- | --- |
-| `sg/power` | `pdu.wti_nps` | WTI NPS network power switch, over SSH | `sg_power` (rack) |
-| `sg/wfs` | `nuvu` | Nuvu HNü 128 EMCCD on the EDT VisionLink F1; runs the `edttake` frame grabber, which writes the ImageStreamIO stream `nuvu_frame` | `sg_wfs` (LGS WFS) |
-| `sg/dm` | `bmc_dm` | BMC kilo-DM 30CW009#052 on PCIe card 1; [quickstart](daemons/sg/dm_quickstart.md) | `sg_dm` |
+| `power/power` | `pdu.wti_nps` | WTI NPS network power switch, over SSH | `sg_power` (rack) |
+| `wfs/wfs` | `nuvu` | Nuvu HNü 128 EMCCD on the EDT VisionLink F1; runs the `edttake` frame grabber, which writes the ImageStreamIO stream `nuvu_frame` | `sg_wfs` (LGS WFS) |
+| `dm/dm` | `bmc_dm` | BMC kilo-DM 30CW009#052 on PCIe card 1; [quickstart](daemons/dm/README.md) | `sg_dm` |
 
 On a host, each daemon runs as a systemd service, managed with the `sight`
 command (`sight deploy`, `status`, `logs`, `doctor`, ...) from
@@ -80,7 +80,7 @@ never go in git.
 
 ```bash
 export SIGHT_NPS_USERNAME=... SIGHT_NPS1_PASSWORD=...
-uv run daemons/sg/power -c config/sg/sg_power.yaml
+uv run daemons/power/power -c config/sg/sg_power.yaml
 ```
 
 ### Adding a daemon instance

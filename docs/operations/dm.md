@@ -240,7 +240,7 @@ the results to the software team. Checks 12 and 13 need someone from software pr
 ## In more detail
 
 The rest of this page explains how the daemon behaves. The module docstring of
-`daemons/sg/dm` is the authority, and {doc}`../bmc_testing` covers how it is tested and
+`daemons/dm/dm` is the authority, and {doc}`../bmc_testing` covers how it is tested and
 its known issues.
 
 ### Mirror states
