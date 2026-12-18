@@ -49,7 +49,7 @@ Keyword names are lowercase letters only; states start with 'is', and units are 
 keyword's metadata rather than its name.
 
 Usage:
-    daemons/sg/dm -c config/sg/sg_dm.yaml
+    daemons/dm/dm -c config/sg/sg_dm.yaml
 """
 import argparse
 import dataclasses

@@ -20,7 +20,7 @@ from libby.keyword_registry import KeywordRegistry
 
 TEST_DIR = pathlib.Path(__file__).resolve().parent
 REPO_DIR = TEST_DIR.parents[1]
-DAEMON_DIR = REPO_DIR / "daemons" / "sg"
+DAEMON_DIR = REPO_DIR / "daemons" / "dm"
 
 
 @pytest.fixture(autouse=True)
