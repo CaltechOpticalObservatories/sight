@@ -3,8 +3,8 @@
 The checks to run before the first device session of the day, and how to leave hesperus at
 the end of it. Nothing on this page powers or moves a device. For logging in and the
 `sight` and `libby` commands, see {doc}`quickstart`; for a camera session, see
-[Using the camera](nuvu.md#using-the-camera); for a mirror session, see
-[Start of day](bmc.md#start-of-day).
+[Using the camera](wfs.md#using-the-camera); for a mirror session, see
+[Start of day](dm.md#start-of-day).
 
 ```mermaid
 flowchart LR
@@ -54,29 +54,29 @@ flowchart LR
 4. **Check the daemons run and the broker answers.**
 
    ```bash
-   sight status                     # sgwfs_nuvu and sgdm_bmc: active
-   libby list sgwfs.%               # sgwfs.nuvu: the broker and the camera daemon answer
-   libby show sgdm.bmc.status       # zeroed: the mirror daemon holds the mirror at 0 V
+   sight status                     # sg_wfs and sg_dm: active
+   libby list sg.wfs.%              # the broker and the camera daemon answer
+   libby show sg.dm.status       # zeroed: the mirror daemon holds the mirror at 0 V
    ```
 
-   If `sgwfs_nuvu` is `inactive`, start it and check it answers (with the camera off it
+   If `sg_wfs` is `inactive`, start it and check it answers (with the camera off it
    reports not connected):
 
    ```bash
-   sight start sgwfs_nuvu
-   libby show sgwfs.nuvu.isconnected    # False
+   sight start sg_wfs
+   libby show sg.wfs.isconnected    # False
    ```
 
-   If `sgdm_bmc` is `inactive`, start it. It connects to the mirror's card and sends
+   If `sg_dm` is `inactive`, start it. It connects to the mirror's card and sends
    nothing:
 
    ```bash
-   sight start sgdm_bmc
-   libby show sgdm.bmc.status       # zeroed
+   sight start sg_dm
+   libby show sg.dm.status       # zeroed
    ```
 
    If the mirror's `status` reads anything but `zeroed`, follow
-   [Check the daemon](bmc.md#check-the-daemon) before anyone works on the mirror.
+   [Check the daemon](dm.md#check-the-daemon) before anyone works on the mirror.
 
 5. **Note the deployed version** for your log, so results can be matched to the code:
 
@@ -90,9 +90,9 @@ Leave every device safe, and read each state back rather than assuming it:
 
 | Device | Leave it |
 |---|---|
-| Camera | `libby show sgwfs.nuvu.isconnected` reads `False`, and outlet 5 reads off (see [Power](nuvu.md#power)) |
+| Camera | `libby show sg.wfs.isconnected` reads `False`, and outlet 5 reads off (see [Power](wfs.md#power)) |
 | Light sources and lasers | Bench PDU outlets 1, 2, 4, 9 and 14 read off |
-| Mirror | `zero 1`, as {doc}`bmc` describes |
+| Mirror | `zero 1`, as {doc}`dm` describes |
 
 Leave the daemons running unless the software team asks otherwise: a running daemon with
 its device off is the normal idle state. Tell the next person what you left and how.

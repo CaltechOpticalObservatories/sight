@@ -26,6 +26,22 @@ flowchart LR
     class HW hw
 ```
 
+## Renamed daemons
+
+On 2026-12-18 the daemons moved to one group, `sg`, named by role. The old names no longer
+answer; scripts and notes that use them need the new ones:
+
+| Old instance | New instance | Old keywords | New keywords |
+|---|---|---|---|
+| `sgwfs_nuvu` | `sg_wfs` | `sgwfs.nuvu.*` | `sg.wfs.*` |
+| `sgdm_bmc` | `sg_dm` | `sgdm.bmc.*` | `sg.dm.*` |
+| `sgpower_nps1` | `sg_power` | `sgpower.nps1.*` | `sg.power.*` |
+
+The mirror's saved shapes and shape files moved from `/var/lib/sight/bmc/` to
+`/var/lib/sight/dm/`, and its command history from `/var/log/sight/sgdm_bmc/` to
+`/var/log/sight/sg_dm/`. The atlas profile is now `sight_wfs`. The naming rule is on
+{doc}`index`, under Naming.
+
 ## Logging in
 
 Everyone works as the shared account `hespy`, which the daemons also run as:
@@ -43,7 +59,7 @@ on its PATH (through `/etc/profile.d/sight.sh`, with tab completion for `libby`)
 ```bash
 sight doctor              # report what is wrong with the host or account, and the fix
 sight status              # list every deployed daemon
-libby list sgwfs.%        # confirm the broker answers and lists the camera daemon
+libby list sg.wfs.%       # confirm the broker answers and lists the camera daemon
 ```
 
 Because the account is shared, every session sees the same files, shell history and
@@ -70,26 +86,26 @@ device only after the daemon has let go of it: stop the daemon, or use its hand-
 keyword where it has one.
 
 **Instances.** Each running daemon is an instance of the systemd unit `sight@`, named
-`<group>_<peer>`:
+`sg_<peer>`:
 
 | Instance | Device | Keywords | Page |
 |---|---|---|---|
-| `sgwfs_nuvu` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | `sgwfs.nuvu.*` | {doc}`nuvu` |
-| `sgdm_bmc` | BMC kilo-DM deformable mirror | `sgdm.bmc.*` | {doc}`bmc` |
-| `sgpower_nps1` | WTI NPS network power switch, rack | `sgpower.nps1.*` | {doc}`power` |
-| (none yet) | Fast steering mirrors on the Galil | | daemon not written yet; see {doc}`../fsm_build` |
+| `sg_wfs` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | `sg.wfs.*` | {doc}`wfs` |
+| `sg_dm` | BMC kilo-DM deformable mirror | `sg.dm.*` | {doc}`dm` |
+| `sg_power` | WTI NPS network power switch, rack | `sg.power.*` | {doc}`power` |
+| (none yet) | Fast steering mirrors on the Galil | `sg.fsm.*` when written | daemon not written yet; see {doc}`../fsm_build` |
 
 **Keywords.** Everything you can read or set on a device is a keyword, addressed as
-`<group>.<peer>.<keyword>`, for example `sgwfs.nuvu.ccdtemp`. Names are lowercase letters
+`sg.<peer>.<keyword>`, for example `sg.wfs.ccdtemp`. Names are lowercase letters
 only, states start with `is` (`isconnected`, `isstreaming`), and units are in the
 keyword's description rather than its name. There are four kinds:
 
 | Kind | Example | How to use it |
 |---|---|---|
-| Value you read | `libby show sgwfs.nuvu.ccdtemp` | Read only |
-| Setting | `libby modify sgwfs.nuvu.exposuretime 10` | Write a new value; read it back with `show` |
-| Trigger | `libby modify sgdm.bmc.safe 1` | Writing any value runs the action. `1` is the convention |
-| Structured | `libby modify sgdm.bmc.saveshape '{"name": "aligned"}'` | A JSON object in single quotes |
+| Value you read | `libby show sg.wfs.ccdtemp` | Read only |
+| Setting | `libby modify sg.wfs.exposuretime 10` | Write a new value; read it back with `show` |
+| Trigger | `libby modify sg.dm.safe 1` | Writing any value runs the action. `1` is the convention |
+| Structured | `libby modify sg.dm.saveshape '{"name": "aligned"}'` | A JSON object in single quotes |
 
 **Every daemon has the same basics:**
 
@@ -111,19 +127,19 @@ ramps to zero. If a daemon crashes, systemd restarts it within 5 s.
 ## The `libby` command
 
 ```bash
-libby list sgwfs.nuvu.%                       # list a daemon's keywords (% is the wildcard)
-libby list 'sg%.%'                            # list every running SIGHT daemon
-libby describe sgwfs.nuvu.targettemp          # show what a keyword does, its type and units
-libby show sgwfs.nuvu.ccdtemp                 # read one
-libby show 'sgwfs.nuvu.%temp'                 # read several
-libby modify sgwfs.nuvu.exposuretime 10       # write one
-libby modify sgwfs.nuvu.exposuretime=10       # write one, the same way
-libby waitfor --timeout 600 '$sgwfs.nuvu.ccdtemp <= -20'   # block until true
+libby list sg.wfs.%                       # list a daemon's keywords (% is the wildcard)
+libby list 'sg.%'                            # list every running SIGHT daemon
+libby describe sg.wfs.targettemp          # show what a keyword does, its type and units
+libby show sg.wfs.ccdtemp                 # read one
+libby show 'sg.wfs.%temp'                 # read several
+libby modify sg.wfs.exposuretime 10       # write one
+libby modify sg.wfs.exposuretime=10       # write one, the same way
+libby waitfor --timeout 600 '$sg.wfs.ccdtemp <= -20'   # block until true
 ```
 
 - `--timeout <s>` on `show` or `modify` is how long to wait for the daemon's reply. A
   slow action (connecting the camera, a long mirror ramp) needs more than the default:
-  `libby modify --timeout 60 sgwfs.nuvu.isconnected true`.
+  `libby modify --timeout 60 sg.wfs.isconnected true`.
 - On `waitfor`, `--timeout` is the total time to wait. Without it, `waitfor` waits
   forever. It exits with status 4 if the time runs out, so scripts can test it.
 - `--json` prints machine-readable output; `libby <verb> --help` lists every option.
@@ -134,12 +150,12 @@ None of these need `sudo`. `sight --help` lists every subcommand.
 
 ```bash
 sight status                    # show every deployed daemon: running? since when?
-sight status -v sgwfs_nuvu      # show one in detail: files, PID, exit code, last log lines
-sight logs sgwfs_nuvu -f        # follow one daemon's log (Ctrl-C to stop following)
-sight start sgdm_bmc            # start one daemon
-sight start sgwfs               # start every deployed sgwfs_* daemon
-sight stop sgdm_bmc             # make its device safe and stop it
-sight restart sgdm_bmc          # stop, then start again
+sight status -v sg_wfs      # show one in detail: files, PID, exit code, last log lines
+sight logs sg_wfs -f        # follow one daemon's log (Ctrl-C to stop following)
+sight start sg_dm            # start one daemon
+sight start sg                  # start every deployed sg_* daemon
+sight stop sg_dm             # make its device safe and stop it
+sight restart sg_dm          # stop, then start again
 sight doctor                    # report what is wrong, and the fix
 ```
 
@@ -162,25 +178,25 @@ Nothing here moves or powers anything.
    works the same way.
 
    ```bash
-   libby list sgwfs.nuvu.%
-   libby show sgwfs.nuvu.isconnected
-   libby show sgwfs.nuvu.status
-   libby describe sgwfs.nuvu.safe
+   libby list sg.wfs.%
+   libby show sg.wfs.isconnected
+   libby show sg.wfs.status
+   libby describe sg.wfs.safe
    ```
 
 3. **Watch its log in a second terminal** while you work. Every command a daemon accepts or
    refuses appears there.
 
    ```bash
-   sight logs sgwfs_nuvu -f
+   sight logs sg_wfs -f
    ```
 
-4. **Read the device page** ({doc}`nuvu`, {doc}`bmc`, {doc}`power`) before writing
+4. **Read the device page** ({doc}`wfs`, {doc}`dm`, {doc}`power`) before writing
    anything. The camera and the mirror can both be damaged permanently.
 
 ## Viewing frames
 
-`atlas --profile sight_nuvu` shows the camera's frames live, with statistics and saving; it
+`atlas --profile sight_wfs` shows the camera's frames live, with statistics and saving; it
 only reads the stream, so it is safe to open at any time. The
 [atlas quickstart](atlas.md#quickstart) goes from login to live frames step by step.
 
@@ -190,7 +206,7 @@ Leave every device you used in its safe state and say so to the next person:
 
 | Device | End of session |
 |---|---|
-| Camera | `safe`, `isconnected false`, outlet 5 off (see [Using the camera](nuvu.md#using-the-camera)); if the CCD is cold, `warmup` and wait for `ready to power off` before anyone powers it off |
+| Camera | `safe`, `isconnected false`, outlet 5 off (see [Using the camera](wfs.md#using-the-camera)); if the CCD is cold, `warmup` and wait for `ready to power off` before anyone powers it off |
 | Mirror | `zero 1` |
 | Power switch | Every outlet you switched on is back off, read back with `show` |
 
@@ -204,7 +220,7 @@ Leave the daemons running. Stopping one is for when another program needs the de
    `sight status -v <instance>`.
 3. **The daemon does not answer** (`libby` times out): `sight status <instance>`, then
    `sight restart <instance>`. `sight stop` still makes the device safe.
-4. **Nothing answers** (`libby list 'sg%.%'` finds nothing): the broker or
+4. **Nothing answers** (`libby list 'sg.%'` finds nothing): the broker or
    `~/.libby/cli_config.yaml`. Run `sight doctor`.
 5. **Tell the software team** what you ran, what it printed, and the time.
 

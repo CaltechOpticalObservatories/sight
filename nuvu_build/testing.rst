@@ -6,8 +6,8 @@ How the Nuvu HNü 128 EMCCD, its daemon and its safety rules are tested on ``sig
 (``hesperus``). Read the safety rules before powering the camera: it can be damaged
 permanently in ways the warranty does not cover.
 
-The camera is run and tested through its libby daemon, ``sgwfs/nuvu`` (instance
-``sgwfs_nuvu``), and controlled with the ``libby`` command line. The daemon controls the
+The camera is run and tested through its libby daemon, ``sg/wfs`` (instance
+``sg_wfs``), and controlled with the ``libby`` command line. The daemon controls the
 camera over its Camera Link serial line with the driver's ``nuvu_serial`` package, without
 the Nuvu SDK, after loading the EDT config into the board (``initcam``) on every connect. The
 C frame grabber ``hwacq-edttake``, which the daemon starts and stops, takes the frames from
@@ -40,13 +40,13 @@ At a glance
    * - Host
      - Ubuntu 26.04, kernel ``7.0.0-38-realtime`` (PREEMPT_RT), held; EDT PDV 6.2.1, module patched (srcversion ``38A1C0CA3BF007F52131B1A``); Nuvu SDK 4.12.0 in ``/opt/NuvuCameras``
    * - Daemon
-     - ``daemons/sgwfs/nuvu``, config ``config/sgwfs/sgwfs_nuvu.yaml`` (deployed to ``/etc/sight/sgwfs_nuvu.yaml``), runs as ``hespy`` in ``/opt/sight/venv``
+     - ``daemons/sg/wfs``, config ``config/sg/sg_wfs.yaml`` (deployed to ``/etc/sight/sg_wfs.yaml``), runs as ``hespy`` in ``/opt/sight/venv``
    * - Driver
      - ``nuvu_serial`` (Camera Link serial, no SDK) for the daemon, ``nuvu`` (SDK) for ``status.py``: the submodule ``src/sight/driver/nuvu`` of the deployed checkout ``/opt/sight/app``
    * - Frames
      - ``nuvu_frame`` in ``/milk/shm``, written only by ``/opt/edttake/bin/hwacq-edttake`` (the SCExAO team's grabber, see ``README.rst``): 2-D uint16 at the grabber buffer size, edttake's keywords (``MFRATE`` measured rate)
    * - Control
-     - ``libby show|modify|waitfor sgwfs.nuvu.<keyword>``; ``sight start|stop|status|logs sgwfs_nuvu``
+     - ``libby show|modify|waitfor sg.wfs.<keyword>``; ``sight start|stop|status|logs sg_wfs``
    * - Readout mode
      - 1 (EM, 10 MHz), loaded on every connect, then the SDK's two binary sequencer uploads, read back with ``dsv`` (128x134 at 1.907712 ms, 524.2 Hz)
    * - Safe shutdown temperature
@@ -71,19 +71,19 @@ Everyday use:
 
 .. code-block:: bash
 
-   sight status sgwfs_nuvu                          # running? since when?
-   sight logs sgwfs_nuvu -f                         # the daemon's log
-   libby list sgwfs.nuvu.%                          # every keyword
-   libby describe sgwfs.nuvu.streamstatus           # what a keyword does, its units
-   libby show sgwfs.nuvu.ccdtemp
-   libby modify sgwfs.nuvu.exposuretime 10
-   libby waitfor --timeout 600 '$sgwfs.nuvu.ccdtemp <= -20'
+   sight status sg_wfs                          # running? since when?
+   sight logs sg_wfs -f                         # the daemon's log
+   libby list sg.wfs.%                          # every keyword
+   libby describe sg.wfs.streamstatus           # what a keyword does, its units
+   libby show sg.wfs.ccdtemp
+   libby modify sg.wfs.exposuretime 10
+   libby waitfor --timeout 600 '$sg.wfs.ccdtemp <= -20'
 
 A write that the daemon refuses prints the reason. Triggers (``safe``, ``warmup``,
 ``streamcleanup``, ``shutdown``) run on any written value, e.g.
-``libby modify sgwfs.nuvu.safe 1``. Connecting takes about 6 s, 16 s the first time after
+``libby modify sg.wfs.safe 1``. Connecting takes about 6 s, 16 s the first time after
 power-up, so give it time:
-``libby modify --timeout 60 sgwfs.nuvu.isconnected true``.
+``libby modify --timeout 60 sg.wfs.isconnected true``.
 
 .. list-table:: Keywords by group (``libby describe`` has each one's full description)
    :header-rows: 1
@@ -143,7 +143,7 @@ Safety rules
 5.  **One process owns the camera.** The daemon holds the channel lock
     ``/run/lock/nuvu_pdv0_0.lock`` while connected; ``status.py`` and the bench tools take it
     too and refuse while it is held. NuPixel and CACAO do not: stop the daemon
-    (``sight stop sgwfs_nuvu``) before they open the camera.
+    (``sight stop sg_wfs``) before they open the camera.
 6.  **Never run the vendor example "Gains Offsets Temp"** (it sets EM gain to about 2500)
     or "Simple Acquisition" (it opens the shutter). "Cameras Enumeration" is the only
     vendor example used.
@@ -221,9 +221,9 @@ For each powered step:
    state, expected result.
 2. The bench operator checks the bench (cap, light, vents) and says go.
 3. Light outlets read off; outlet 5 on; wait 15 s;
-   ``libby modify --timeout 60 sgwfs.nuvu.isconnected true``.
+   ``libby modify --timeout 60 sg.wfs.isconnected true``.
 4. The step's commands run.
-5. End warm: ``libby modify sgwfs.nuvu.safe 1``, read ``ccdtemp``. End cold: ``warmup``
+5. End warm: ``libby modify sg.wfs.safe 1``, read ``ccdtemp``. End cold: ``warmup``
    and wait for ``ready to power off``. Then ``isconnected false``, outlet 5 off and read
    back off.
 6. Both report; go or stop is decided before the next step.
@@ -328,37 +328,37 @@ The daemon with the camera off: by hand in ``tmux`` first, then as the service.
 
    tmux -L nuvu new -s nuvu
    set -a; . /etc/sight/secrets.env; set +a
-   /opt/sight/venv/bin/python3 /opt/sight/app/daemons/sgwfs/nuvu \
-       -c /opt/sight/app/config/sgwfs/sgwfs_nuvu.yaml
+   /opt/sight/venv/bin/python3 /opt/sight/app/daemons/sg/wfs \
+       -c /opt/sight/app/config/sg/sg_wfs.yaml
 
 In another shell, expect each refusal to name the reason:
 
 .. code-block:: bash
 
-   libby show sgwfs.nuvu.isconnected              # false
-   libby show sgwfs.nuvu.streamstatus             # missing (edttake has not run); unavailable
+   libby show sg.wfs.isconnected              # false
+   libby show sg.wfs.streamstatus             # missing (edttake has not run); unavailable
                                                   # if streams would land in /tmp: mount /milk/shm
-   libby modify --timeout 60 sgwfs.nuvu.isconnected true   # refused: did not connect
-   libby modify sgwfs.nuvu.safe 1                 # refused: not connected
-   libby modify sgwfs.nuvu.isstreaming true       # refused: not connected
-   libby show sgwfs.nuvu.streamingerror           # empty
+   libby modify --timeout 60 sg.wfs.isconnected true   # refused: did not connect
+   libby modify sg.wfs.safe 1                 # refused: not connected
+   libby modify sg.wfs.isstreaming true       # refused: not connected
+   libby show sg.wfs.streamingerror           # empty
 
-Ctrl-C stops it cleanly. Then ``sight deploy sgwfs_nuvu`` and the same checks, plus
-``sight restart sgwfs_nuvu`` and ``sight logs sgwfs_nuvu``.
+Ctrl-C stops it cleanly. Then ``sight deploy sg_wfs`` and the same checks, plus
+``sight restart sg_wfs`` and ``sight logs sg_wfs``.
 
 Phase 2
 -------
 
 .. code-block:: bash
 
-   libby modify --timeout 60 sgwfs.nuvu.isconnected true
-   libby show sgwfs.nuvu.serialnumber             # SN06283454
-   libby show sgwfs.nuvu.ccdtemp                  # and the other temperatures
-   libby show sgwfs.nuvu.readoutmodes
-   libby modify sgwfs.nuvu.safe 1
-   libby modify sgwfs.nuvu.isconnected false      # then true again; three cycles
-   time sight stop sgwfs_nuvu                     # under 10 s, the unit's stop limit
-   sight start sgwfs_nuvu                         # reconnects
+   libby modify --timeout 60 sg.wfs.isconnected true
+   libby show sg.wfs.serialnumber             # SN06283454
+   libby show sg.wfs.ccdtemp                  # and the other temperatures
+   libby show sg.wfs.readoutmodes
+   libby modify sg.wfs.safe 1
+   libby modify sg.wfs.isconnected false      # then true again; three cycles
+   time sight stop sg_wfs                     # under 10 s, the unit's stop limit
+   sight start sg_wfs                         # reconnects
    ./run.sh status.py                             # refused: the daemon holds the channel lock
 
 Phase 2b
@@ -378,23 +378,23 @@ c. **Through the daemon:**
 
 .. code-block:: bash
 
-   libby modify --timeout 60 sgwfs.nuvu.isconnected true
-   libby show sgwfs.nuvu.streamstatus             # missing, or idle or incompatible from an old run
-   libby modify sgwfs.nuvu.shutter close
-   libby modify sgwfs.nuvu.isstreaming true
-   libby show sgwfs.nuvu.streamstatus             # ok: 128x134 uint16, frames rising
-   libby show sgwfs.nuvu.isacquiring              # true
-   libby show sgwfs.nuvu.nominalframerate         # compare with the frame count's rate
-   libby modify sgwfs.nuvu.safe 1                 # completes warm (round 1 reported incomplete)
-   libby show sgwfs.nuvu.emgain                   # 1
-   sight logs sgwfs_nuvu                          # edttake's own output: timeouts, misses
+   libby modify --timeout 60 sg.wfs.isconnected true
+   libby show sg.wfs.streamstatus             # missing, or idle or incompatible from an old run
+   libby modify sg.wfs.shutter close
+   libby modify sg.wfs.isstreaming true
+   libby show sg.wfs.streamstatus             # ok: 128x134 uint16, frames rising
+   libby show sg.wfs.isacquiring              # true
+   libby show sg.wfs.nominalframerate         # compare with the frame count's rate
+   libby modify sg.wfs.safe 1                 # completes warm (round 1 reported incomplete)
+   libby show sg.wfs.emgain                   # 1
+   sight logs sg_wfs                          # edttake's own output: timeouts, misses
 
 Settle, and record in the session log:
 
 - Do ``ccdtemp`` and the other keywords answer while streaming?
 - Are ``exposuretime`` and ``shutter`` accepted while acquiring? (``emgain`` waits for a
   cold camera, Phase 7.)
-- While streaming: does ``sight stop sgwfs_nuvu`` leave ``nuvu_frame`` in ``/milk/shm``,
+- While streaming: does ``sight stop sg_wfs`` leave ``nuvu_frame`` in ``/milk/shm``,
   with no "exited by itself" in the log (``KillMode`` is ``mixed``)? After ``kill -9``
   of the daemon's main pid, is edttake gone before systemd restarts the daemon? The next
   connect runs ``initcam``, which would reset the channel under a leftover edttake.
@@ -442,7 +442,7 @@ written. Each step was scripted with a 3 minute powered limit and temperature st
   ``streamingerror``; edttake logs one timeout then, since the camera stops first. ``safe``
   completed warm and ``emgain`` read 1, so both round 1 findings are fixed. Last frame: mean
   3523 ADU, standard deviation 11.2, peak 3574.
-- **c2, stop and kill** (powered 61 s): ``sight stop sgwfs_nuvu`` while streaming took
+- **c2, stop and kill** (powered 61 s): ``sight stop sg_wfs`` while streaming took
   0.2 s, stopped edttake and kept ``nuvu_frame``, with no "exited by itself". ``sight
   start`` reconnected in about 6.5 s. ``kill -9`` of the main pid (as ``hespy``; no sudo
   needed): systemd killed edttake at once and restarted the daemon after 5.2 s, which
@@ -459,12 +459,12 @@ Cap on and the health monitor deployed. After connecting:
 
 .. code-block:: bash
 
-   libby show sgwfs.nuvu.targettemp                # 20, set by connect
-   libby modify sgwfs.nuvu.shutter close
-   libby modify sgwfs.nuvu.exposuretime 1          # then 10, 100, 1000 ms, while streaming
-   libby modify sgwfs.nuvu.isstreaming true
-   libby show sgwfs.nuvu.streamstatus              # frame count rising
-   libby modify sgwfs.nuvu.isstreaming false
+   libby show sg.wfs.targettemp                # 20, set by connect
+   libby modify sg.wfs.shutter close
+   libby modify sg.wfs.exposuretime 1          # then 10, 100, 1000 ms, while streaming
+   libby modify sg.wfs.isstreaming true
+   libby show sg.wfs.streamstatus              # frame count rising
+   libby modify sg.wfs.isstreaming false
 
 Compare the rate of the frame count in ``streamstatus`` with ``nominalframerate``
 (``MFRATE`` reads high, see `Known issues and watch items`_). EM gain is not written while
@@ -525,39 +525,39 @@ connecting; if Phase 4 reads it lower, set the maximum a few degrees under that.
 .. code-block:: bash
 
    sudo sed -i -e 's/heatsink: {max: 25.0}/heatsink: {max: 15.0}/' \
-       -e 's/temperature_period_s: 10.0/temperature_period_s: 30.0/' /etc/sight/sgwfs_nuvu.yaml
-   sight restart sgwfs_nuvu
-   libby show sgwfs.nuvu.temperaturelimits        # ... heatsink max 15.0
-   libby show sgwfs.nuvu.health                   # unknown: not connected
+       -e 's/temperature_period_s: 10.0/temperature_period_s: 30.0/' /etc/sight/sg_wfs.yaml
+   sight restart sg_wfs
+   libby show sg.wfs.temperaturelimits        # ... heatsink max 15.0
+   libby show sg.wfs.health                   # unknown: not connected
 
 Power on (bench operator's go). The check runs every 30 s, so start streaming at once
 after connecting; a trip that comes first still counts, without the streaming checks.
 
 .. code-block:: bash
 
-   libby modify --timeout 60 sgwfs.nuvu.isconnected true
-   libby modify sgwfs.nuvu.shutter close
-   libby modify sgwfs.nuvu.isstreaming true
-   libby show sgwfs.nuvu.framerate                # about 505, as the frame count's rate
-   libby show sgwfs.nuvu.frameage                 # under 1 s
-   libby show sgwfs.nuvu.health                   # within 30 s: tripped: heatsink ... above 15.0 C
+   libby modify --timeout 60 sg.wfs.isconnected true
+   libby modify sg.wfs.shutter close
+   libby modify sg.wfs.isstreaming true
+   libby show sg.wfs.framerate                # about 505, as the frame count's rate
+   libby show sg.wfs.frameage                 # under 1 s
+   libby show sg.wfs.health                   # within 30 s: tripped: heatsink ... above 15.0 C
 
 Then, with the trip in place:
 
 .. code-block:: bash
 
-   libby show sgwfs.nuvu.isstreaming              # false
-   libby show sgwfs.nuvu.isacquiring              # false
-   libby show sgwfs.nuvu.shutter                  # close
-   libby show sgwfs.nuvu.emgain                   # 1
-   libby show sgwfs.nuvu.targettemp               # 20, the bench trip target
-   libby modify sgwfs.nuvu.isstreaming true       # refused: temperature limit tripped
-   libby modify sgwfs.nuvu.healthreset 1          # refused: still outside the limits
-   libby modify sgwfs.nuvu.isconnected false      # then true: health still tripped
-   libby modify sgwfs.nuvu.isconnected false      # power off (go)
-   sudo cp /opt/sight/app/config/sgwfs/sgwfs_nuvu.yaml /etc/sight/sgwfs_nuvu.yaml
-   sight restart sgwfs_nuvu
-   libby show sgwfs.nuvu.temperaturelimits        # heatsink max 25.0 again
+   libby show sg.wfs.isstreaming              # false
+   libby show sg.wfs.isacquiring              # false
+   libby show sg.wfs.shutter                  # close
+   libby show sg.wfs.emgain                   # 1
+   libby show sg.wfs.targettemp               # 20, the bench trip target
+   libby modify sg.wfs.isstreaming true       # refused: temperature limit tripped
+   libby modify sg.wfs.healthreset 1          # refused: still outside the limits
+   libby modify sg.wfs.isconnected false      # then true: health still tripped
+   libby modify sg.wfs.isconnected false      # power off (go)
+   sudo cp /opt/sight/app/config/sg/sg_wfs.yaml /etc/sight/sg_wfs.yaml
+   sight restart sg_wfs
+   libby show sg.wfs.temperaturelimits        # heatsink max 25.0 again
 
 Record in the session log: the time from power-on to the trip, the log's "Temperature
 limit" and "Target temperature raised" lines, and whether the camera took the 20 °C target
@@ -570,11 +570,11 @@ Phase 5
 
 .. code-block:: bash
 
-   libby modify sgwfs.nuvu.targettemp -20
-   libby waitfor --timeout 900 '$sgwfs.nuvu.ccdtemp <= -19'
+   libby modify sg.wfs.targettemp -20
+   libby waitfor --timeout 900 '$sg.wfs.ccdtemp <= -19'
    # hold 15 min, reading the five temperatures every 30 s
-   libby modify sgwfs.nuvu.warmup 1
-   libby show sgwfs.nuvu.warmupstatus             # until: ready to power off: CCD ...
+   libby modify sg.wfs.warmup 1
+   libby show sg.wfs.warmupstatus             # until: ready to power off: CCD ...
 
 Check on the hardware: ``warmup`` returns at once, and the camera keeps warming after
 ``isconnected false``.
@@ -582,7 +582,7 @@ Check on the hardware: ``warmup`` returns at once, and the camera keeps warming 
 Phase 7
 -------
 
-Before the round, raise ``hardware.em_gain_limit`` from 1 to 100 in ``/etc/sight/sgwfs_nuvu.yaml``
+Before the round, raise ``hardware.em_gain_limit`` from 1 to 100 in ``/etc/sight/sg_wfs.yaml``
 (sudo), so the driver refuses anything above the round's highest step. At -60 °C, cap on,
 first 10 s of frames at gain 1 to confirm no light reaches the CCD. Then, streaming:
 ``emgain`` 1, 2, 5, 10, 20, 50, 100, reading the peak above bias in a stream reader at each
@@ -622,9 +622,9 @@ Before a session
    git -C /opt/sight/app log -1 --oneline     # the code under test
    git -C /opt/sight/app/src/sight/driver/nuvu log -1 --oneline
    cat /opt/edttake/bin/hwacq-edttake.source   # the edttake under test
-   diff /opt/sight/app/config/sgwfs/sgwfs_nuvu.yaml /etc/sight/sgwfs_nuvu.yaml   # none
-   sight status sgwfs_nuvu
-   libby list sgwfs.%                         # the broker answers
+   diff /opt/sight/app/config/sg/sg_wfs.yaml /etc/sight/sg_wfs.yaml   # none
+   sight status sg_wfs
+   libby list sg.wfs.%                        # the broker answers
    ip -4 addr show enp100s0                   # 192.168.1.10/24 (for the PDU)
    pgrep -a nuPixel                           # NuPixel closed
 
@@ -674,12 +674,12 @@ If something goes wrong
 =======================
 
 1. **Light first:** block the beam or put the cap on.
-2. ``libby modify sgwfs.nuvu.safe 1``.
+2. ``libby modify sg.wfs.safe 1``.
 3. **Overheating or condensation:** power the camera off now (PDU outlet 5) and keep it
-   off at least 5 minutes. Any other thermal doubt: ``libby modify sgwfs.nuvu.warmup 1``
+   off at least 5 minutes. Any other thermal doubt: ``libby modify sg.wfs.warmup 1``
    and wait for ready.
-4. **Daemon or broker unresponsive:** ``sight stop sgwfs_nuvu`` (it makes the camera safe
-   and closes it; the unit kills it after 10 s). Read ``sight logs sgwfs_nuvu``. Start it
+4. **Daemon or broker unresponsive:** ``sight stop sg_wfs`` (it makes the camera safe
+   and closes it; the unit kills it after 10 s). Read ``sight logs sg_wfs``. Start it
    again, then ``safe``, then ``warmup`` if the CCD is cold.
 5. **Host hang or kernel BUG:** stop all camera work; check ``journalctl -k -b -1`` after the
    reboot and that the patched EDT module is loaded.
@@ -697,7 +697,7 @@ Kept on the workstation, under ``~/sight-dev/``:
    * - ``daily_log/<date>.md``
      - Running log of each day: what was done, results, decisions, open items
    * - ``daily_log/rtc/nuvu/``
-     - Session output per phase: commands and replies, ``sight logs sgwfs_nuvu`` excerpts, ``status.py`` reports, round 1 SDK logs (from ``/var/log/sight/nuvu_sdk/nc_driver/``)
+     - Session output per phase: commands and replies, ``sight logs sg_wfs`` excerpts, ``status.py`` reports, round 1 SDK logs (from ``/var/log/sight/nuvu_sdk/nc_driver/``)
    * - ``nuvu/nuvu_summary.md``
      - Camera, host and driver summary, results so far, open items
    * - ``nuvu/edt/``
@@ -733,7 +733,7 @@ Known issues and watch items
 - **PDU address on ``enp100s0``** is not persistent (see `Camera power`_).
 - **A deployed config is not refreshed.** ``install.sh`` updates the code and the venv,
   not ``/etc/sight``, and ``sight deploy`` keeps a deployed config that differs from the
-  repo. After a change to the config's keys, run ``sight deploy --force sgwfs_nuvu``; it
+  repo. After a change to the config's keys, run ``sight deploy --force sg_wfs``; it
   replaces this host's values too, so keep them in the repo config. On 2026-12-08 the
   daemon stopped on ``unknown key hardware.camera`` until this was done.
 - **Warm-up success is not proof of warmth.** ``warmupstatus`` compares the CCD with the

@@ -10,7 +10,7 @@ Nuvu HNü 128: SDK Build on the SIGHT RTC
 :Interface: EDT VisionLink F1 framegrabber, unit 0, Camera Link channel 0
 :SDK: Nuvu SDK 4.12.0, Ubuntu 22.04 build (``NuPixel``), installed by hand
 :Driver: ``nuvu_serial`` (daemon) and ``nuvu`` (SDK, ``status.py``), from ``github.com/COO-Utilities/nuvu``, the sight submodule ``src/sight/driver/nuvu``
-:Daemon: ``sgwfs/nuvu`` (instance ``sgwfs_nuvu``), the way the camera is run and tested
+:Daemon: ``sg/wfs`` (instance ``sg_wfs``), the way the camera is run and tested
 :Reference build: 2026-11-03, ``hesperus``, kernel ``7.0.0-38-realtime``
 :Testing: :doc:`nuvu_testing` (``nuvu_build/testing.rst``)
 
@@ -35,7 +35,7 @@ EDT driver, so every step here is done by hand. Follow the sections in order.
 
 Each layer depends on the one below it::
 
-     Daemon          |  sgwfs/nuvu: libby keywords; initcam with edt/nuvu_hnu128.cfg on
+     Daemon          |  sg/wfs: libby keywords; initcam with edt/nuvu_hnu128.cfg on
                      |  every connect; starts and stops the frame grabber
      Frame grabber   |  hwacq-edttake: EDT frames to the nuvu_frame stream (sole writer)
      Python driver   |  nuvu_serial in /opt/sight/venv: camera commands over the Camera
@@ -74,7 +74,7 @@ This folder (``nuvu_build/`` in the sight repository) is deployed to
 
 Not in the repository: the SDK tarball (vendor file), the compiled tools, the frame grabber
 (section 5) and the ``logs/`` that ``run.sh`` creates. ``status.py`` is tested on a fake SDK, and the
-daemon on the driver's simulated camera, in ``tests/sgwfs``.
+daemon on the driver's simulated camera, in ``tests/wfs``.
 
 .. warning::
    Light combined with EM gain can permanently damage the detector, and the
@@ -322,7 +322,7 @@ checkout, in ``/opt/edttake``, owned by the daemons' user as ``/opt/sight/app`` 
    * - ``/opt/edttake/src/interfaces/edt``
      - The grabber's source: only this folder of the private source the SCExAO team shared
    * - ``/opt/edttake/bin/hwacq-edttake``
-     - What the daemon runs (``grabber.executable`` in ``sgwfs_nuvu.yaml``)
+     - What the daemon runs (``grabber.executable`` in ``sg_wfs.yaml``)
    * - ``/opt/edttake/bin/hwacq-edttake.source``
      - Checksums of the source it was built from
 

@@ -1,23 +1,23 @@
-# Power Switch (`sgpower_nps1`)
+# Power Switch (`sg.power`)
 
-The daemon `sgpower/wti_pdu` drives a WTI NPS network power switch over SSH. Instance
-`sgpower_nps1` is the rack NPS; its keywords are `sgpower.nps1.<keyword>`. Each outlet
+The daemon `sg.power` drives a WTI NPS network power switch over SSH. Instance
+`sg_power` is the rack NPS; its keywords are `sg.power.<keyword>`. Each outlet
 has its own keywords, numbered from 1.
 
 ```{warning}
-**Unresolved.** `config/sgpower/sgpower_nps1.yaml` still has the WTI factory address
+**Unresolved.** `config/sg/sg_power.yaml` still has the WTI factory address
 (192.168.168.168) and 8 outlets, and names outlets 1 to 4 from the rack plan on
 {doc}`../network/index`. The bench PDU in use today is a 16-outlet NPS at 192.168.1.11 with
 the Nuvu camera on outlet 5 and light sources and lasers on outlets 1, 2, 4, 9 and 14 (see
 {doc}`../nuvu_testing`). Until the config matches the unit, do not switch outlets through
-this daemon; switch the camera as {doc}`nuvu` describes.
+this daemon; switch the camera as {doc}`wfs` describes.
 ```
 
 ## Where things are plugged in today
 
 | Device | Power | Switched by |
 |---|---|---|
-| Nuvu WFS camera | Bench PDU (WTI NPS-16, 192.168.1.11), **outlet 5** | The remote operator after the bench operator's go, as {doc}`nuvu` describes |
+| Nuvu WFS camera | Bench PDU (WTI NPS-16, 192.168.1.11), **outlet 5** | The remote operator after the bench operator's go, as {doc}`wfs` describes |
 | BMC DM driver box | Not on a PDU outlet | The bench operator, by hand |
 | Tip/tilt mirror | Not on a PDU outlet | The bench operator, by hand |
 | Light sources and lasers | Bench PDU outlets 1, 2, 4, 9 and 14 (laser controller, laser safety, FSM laser, Pockels cell, visible light source) | Check they are off before any dark camera work |
@@ -34,13 +34,13 @@ this daemon; switch the camera as {doc}`nuvu` describes.
 ## Commands
 
 ```bash
-libby list sgpower.nps1.%
-libby show 'sgpower.nps1.state%'        # read every outlet's state
-libby show sgpower.nps1.name5           # read the name set on the NPS
-libby show sgpower.nps1.state5          # read the state; true is on
-libby modify sgpower.nps1.state5 true   # switch on
-libby modify sgpower.nps1.state5 false  # switch off
-libby show sgpower.nps1.state5          # read it back
+libby list sg.power.%
+libby show 'sg.power.state%'        # read every outlet's state
+libby show sg.power.name5           # read the name set on the NPS
+libby show sg.power.state5          # read the state; true is on
+libby modify sg.power.state5 true   # switch on
+libby modify sg.power.state5 false  # switch off
+libby show sg.power.state5          # read it back
 ```
 
 ## Keywords
@@ -62,8 +62,8 @@ The NPS cannot rename or lock outlets, so those keywords from other PDUs are not
 
 ## When something fails
 
-- `error` and `sight logs sgpower_nps1` say why. A missing login means
+- `error` and `sight logs sg_power` say why. A missing login means
   `SIGHT_NPS_USERNAME` or `SIGHT_NPS1_PASSWORD` is not in `/etc/sight/secrets.env`;
   `sight doctor` lists what is missing.
 - The daemon starts even when the switch is unreachable; its keywords then report the
-  failure. `libby modify sgpower.nps1.isconnected true` retries.
+  failure. `libby modify sg.power.isconnected true` retries.
