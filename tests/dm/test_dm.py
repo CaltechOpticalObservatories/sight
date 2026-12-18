@@ -263,6 +263,12 @@ def test_unusable_state_folder_stops_the_start(make_daemon: Callable[[dict[str, 
         daemon.on_start()
 
 
+@pytest.mark.usefixtures("started")
+def test_start_makes_the_shape_files_folder(tmp_path: pathlib.Path) -> None:
+    """Operators copy shape files into state/files, so it exists before the first copy."""
+    assert (tmp_path / "state" / "files").is_dir()
+
+
 def test_unmoved_state_folder_stops_the_start(make_daemon: Callable[[dict[str, Any]], Any],
                                               dm_daemon: ModuleType,
                                               dm_config: dict[str, Any],

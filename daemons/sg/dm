@@ -350,11 +350,12 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         self._close()
 
     def _state_dir(self) -> Path:
-        """Create and return the folder for the last command and saved shapes."""
+        """Create and return the folder for the last command and saved shapes, with the
+        folder operators copy shape files into."""
         state_dir = _path(self.get_config("state_dir", str(STATE_DIR)), "state_dir")
         _refuse_unmoved_state(state_dir)
         try:
-            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / SHAPE_FILES_FOLDER).mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise RuntimeError(f"cannot create state_dir {state_dir}: {error}; the sight@ unit "
                                "needs StateDirectory=sight") from error
