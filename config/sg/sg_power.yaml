@@ -4,7 +4,7 @@
 #
 # Deployed with `sight deploy sg_power` (see systemd/instances/). To run
 # it by hand instead:
-#   daemons/sg/power -c config/sg/sg_power.yaml
+#   daemons/power/power -c config/sg/sg_power.yaml
 
 peer_id: power
 group_id: sg

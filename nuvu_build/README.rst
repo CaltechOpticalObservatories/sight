@@ -10,7 +10,7 @@ Nuvu HNü 128: SDK Build on the SIGHT RTC
 :Interface: EDT VisionLink F1 framegrabber, unit 0, Camera Link channel 0
 :SDK: Nuvu SDK 4.12.0, Ubuntu 22.04 build (``NuPixel``), installed by hand
 :Driver: ``nuvu_serial`` (daemon) and ``nuvu`` (SDK, ``status.py``), from ``github.com/COO-Utilities/nuvu``, the sight submodule ``src/sight/driver/nuvu``
-:Daemon: ``sg/wfs`` (instance ``sg_wfs``), the way the camera is run and tested
+:Daemon: ``sg.wfs`` (instance ``sg_wfs``), the way the camera is run and tested
 :Reference build: 2026-11-03, ``hesperus``, kernel ``7.0.0-38-realtime``
 :Testing: :doc:`nuvu_testing` (``nuvu_build/testing.rst``)
 
@@ -35,7 +35,7 @@ EDT driver, so every step here is done by hand. Follow the sections in order.
 
 Each layer depends on the one below it::
 
-     Daemon          |  sg/wfs: libby keywords; initcam with edt/nuvu_hnu128.cfg on
+     Daemon          |  sg.wfs: libby keywords; initcam with edt/nuvu_hnu128.cfg on
                      |  every connect; starts and stops the frame grabber
      Frame grabber   |  hwacq-edttake: EDT frames to the nuvu_frame stream (sole writer)
      Python driver   |  nuvu_serial in /opt/sight/venv: camera commands over the Camera

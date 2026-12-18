@@ -6,7 +6,7 @@ How the Nuvu HNü 128 EMCCD, its daemon and its safety rules are tested on ``sig
 (``hesperus``). Read the safety rules before powering the camera: it can be damaged
 permanently in ways the warranty does not cover.
 
-The camera is run and tested through its libby daemon, ``sg/wfs`` (instance
+The camera is run and tested through its libby daemon, ``sg.wfs`` (instance
 ``sg_wfs``), and controlled with the ``libby`` command line. The daemon controls the
 camera over its Camera Link serial line with the driver's ``nuvu_serial`` package, without
 the Nuvu SDK, after loading the EDT config into the board (``initcam``) on every connect. The
@@ -40,7 +40,7 @@ At a glance
    * - Host
      - Ubuntu 26.04, kernel ``7.0.0-38-realtime`` (PREEMPT_RT), held; EDT PDV 6.2.1, module patched (srcversion ``38A1C0CA3BF007F52131B1A``); Nuvu SDK 4.12.0 in ``/opt/NuvuCameras``
    * - Daemon
-     - ``daemons/sg/wfs``, config ``config/sg/sg_wfs.yaml`` (deployed to ``/etc/sight/sg_wfs.yaml``), runs as ``hespy`` in ``/opt/sight/venv``
+     - ``daemons/wfs/wfs``, config ``config/sg/sg_wfs.yaml`` (deployed to ``/etc/sight/sg_wfs.yaml``), runs as ``hespy`` in ``/opt/sight/venv``
    * - Driver
      - ``nuvu_serial`` (Camera Link serial, no SDK) for the daemon, ``nuvu`` (SDK) for ``status.py``: the submodule ``src/sight/driver/nuvu`` of the deployed checkout ``/opt/sight/app``
    * - Frames
@@ -328,7 +328,7 @@ The daemon with the camera off: by hand in ``tmux`` first, then as the service.
 
    tmux -L nuvu new -s nuvu
    set -a; . /etc/sight/secrets.env; set +a
-   /opt/sight/venv/bin/python3 /opt/sight/app/daemons/sg/wfs \
+   /opt/sight/venv/bin/python3 /opt/sight/app/daemons/wfs/wfs \
        -c /opt/sight/app/config/sg/sg_wfs.yaml
 
 In another shell, expect each refusal to name the reason:

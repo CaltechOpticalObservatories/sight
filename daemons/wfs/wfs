@@ -26,7 +26,7 @@ Keyword names are lowercase letters only; states start with 'is', and units are 
 keyword's metadata rather than its name.
 
 Usage:
-    daemons/sg/wfs -c config/sg/sg_wfs.yaml
+    daemons/wfs/wfs -c config/sg/sg_wfs.yaml
 """
 import argparse
 import logging

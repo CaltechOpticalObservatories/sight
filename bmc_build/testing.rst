@@ -3,9 +3,9 @@ BMC Kilo-DM: Testing on the SIGHT RTC
 =========================================
 
 How the deformable mirror is tested on ``sight-rtc`` (``hesperus``): the bring-up harness,
-the safety rules, how a session runs, testing through the ``sg/dm`` daemon, and the
+the safety rules, how a session runs, testing through the ``sg.dm`` daemon, and the
 results so far. Building the host side is in :doc:`bmc_build` (``README.rst`` in this
-folder); everyday use of the daemon is in ``daemons/sg/dm_quickstart.md``.
+folder); everyday use of the daemon is in ``daemons/dm/README.md``.
 
 At a glance
 ===========
@@ -26,7 +26,7 @@ At a glance
    * - Harness
      - ``/opt/sight/app/bmc_build``, run with ``/opt/sight/venv``
    * - Daemon
-     - ``daemons/sg/dm``, config ``config/sg/sg_dm.yaml``, instance ``sg_dm``;
+     - ``daemons/dm/dm``, config ``config/sg/sg_dm.yaml``, instance ``sg_dm``;
        checked on hardware with ``scripts/daemon_check.py``
    * - Configs
      - The driver's ``configs/sight``: ``bringup.toml`` (soft limits 0.0 to 0.4, no
@@ -108,7 +108,7 @@ when the box powers on.
 Testing through the daemon
 ==========================
 
-From first motion on, the mirror is driven through ``sg/dm``, so every command passes
+From first motion on, the mirror is driven through ``sg.dm``, so every command passes
 its clip, neighbor-step guard and ramp. A round runs the daemon by hand from its own
 checkout, so the deployed ``/opt/sight/app`` (which other daemons use) stays untouched
 until the service phase.
@@ -133,7 +133,7 @@ with SIGTERM on its PID:
 .. code-block:: bash
 
    tmux -L bmc new-session -d -s daemon \
-       "exec ~/bmc_round/venv/bin/python daemons/sg/dm -c ~/bmc_round/sg_dm_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
+       "exec ~/bmc_round/venv/bin/python daemons/dm/dm -c ~/bmc_round/sg_dm_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
    kill -TERM "$(tmux -L bmc display -p -t daemon '#{pane_pid}')"
 
 Stop it with SIGTERM as above. A hangup (its terminal or tmux server closing) also ramps to
@@ -175,7 +175,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
      - Steps
      - Camera shows
    * - 0. Gate
-     - ``tools/check.sh``; ``tox -e py,lint`` on the tested commit; ``daemons/sg/dm --help``
+     - ``tools/check.sh``; ``tox -e py,lint`` on the tested commit; ``daemons/dm/dm --help``
      - (no box)
    * - 1. Keywords
      - ``kw list sg.dm.%``, ``describe`` and ``show`` each; with the box off,
@@ -223,7 +223,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        ``dc send restore``
      - Zero at release, ``inst`` back
    * - 11. Dry run
-     - An engineer new to the daemon aligns from ``daemons/sg/dm_quickstart.md`` alone
+     - An engineer new to the daemon aligns from ``daemons/dm/README.md`` alone
      - Their alignment
 
 End every session with ``zero``, ``isconnected false`` and a SIGTERM stop. Keep

@@ -26,7 +26,7 @@ from libby.keyword_registry import KeywordRegistry
 from nuvu_serial import NuvuSerialCamera
 
 TEST_DIR = pathlib.Path(__file__).resolve().parent
-DAEMON_DIR = TEST_DIR.parents[1] / "daemons" / "sg"
+DAEMON_DIR = TEST_DIR.parents[1] / "daemons" / "wfs"
 LIBRARY_ENV = "IMAGESTREAMIO_LIBRARY"
 EXECUTABLE_MODE = stat.S_IRWXU
 
@@ -60,7 +60,7 @@ def milk_library(milk_library_path: str) -> ctypes.CDLL:
 
 
 def load_daemon_script(name: str) -> ModuleType:
-    """Import an extensionless daemon script from daemons/sg."""
+    """Import an extensionless daemon script from daemons/wfs."""
     # The script shares its name with the SDK driver package, so load it under another
     module_name = f"{name}_daemon"
     loader = importlib.machinery.SourceFileLoader(module_name, str(DAEMON_DIR / name))

@@ -62,4 +62,4 @@ The reason prints with the refusal, and nothing moves. Common ones:
   `libby modify sg.dm.held zero`. Commands work again after either.
 
 More: `bmc_build/testing.rst` (how the daemon is tested, known issues) and the module
-docstring of `daemons/sg/dm`.
+docstring of `daemons/dm/dm`.

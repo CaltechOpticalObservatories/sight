@@ -125,5 +125,5 @@ Shared Rules
 
 Known deviations: ``nuvu_build`` predates this framework. It deploys to
 ``~hespy/nuvu_build`` and has no ``tools/check.sh``; the camera is tested through its
-daemon, ``sg/wfs``, whose tests (with ``status.py``'s) are in ``tests/wfs`` and run in
+daemon, ``sg.wfs``, whose tests (with ``status.py``'s) are in ``tests/wfs`` and run in
 CI, and its records go to ``~/sight-dev/daily_log/rtc/nuvu/``.
