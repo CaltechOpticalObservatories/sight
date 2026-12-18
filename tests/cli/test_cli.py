@@ -54,7 +54,7 @@ def test_instrument_config(product):
     assert product.name == "sight"
     assert product.ops_group == "sight-ops"
     assert product.user == "hespy"
-    assert product.unit("sgpower_nps1") == "sight@sgpower_nps1.service"
+    assert product.unit("sg_power") == "sight@sg_power.service"
     assert product.env_key("DAEMON") == "SIGHT_DAEMON"
 
 
@@ -63,7 +63,7 @@ def test_help_runs(capsys):
     with pytest.raises(SystemExit) as stop:
         main(["--help"])
     assert stop.value.code == 0
-    assert "sight deploy sgpower_nps1" in capsys.readouterr().out
+    assert "sight deploy sg_power" in capsys.readouterr().out
 
 
 def test_finds_this_checkout(product):
@@ -99,17 +99,17 @@ def test_instance_is_complete(env_file):
 
 def test_deploy_copies_both_files(host):
     """deploy puts the instance file and the config where the unit reads them."""
-    assert main(["deploy", "sgpower_nps1", "--no-start", "--no-enable"]) == 0
+    assert main(["deploy", "sg_power", "--no-start", "--no-enable"]) == 0
     etc = host["etc"]
-    assert (etc / "instances" / "sgpower_nps1.env").read_text() == \
-        (REPO / "systemd" / "instances" / "sgpower_nps1.env").read_text()
-    assert (etc / "sgpower_nps1.yaml").read_text() == \
-        (REPO / "config" / "sgpower" / "sgpower_nps1.yaml").read_text()
+    assert (etc / "instances" / "sg_power.env").read_text() == \
+        (REPO / "systemd" / "instances" / "sg_power.env").read_text()
+    assert (etc / "sg_power.yaml").read_text() == \
+        (REPO / "config" / "sg" / "sg_power.yaml").read_text()
 
 
 def test_deploy_refuses_another_host(host, capsys):
     """An instance assigned to hesperus is not deployed on another host."""
     (host["etc"] / "host").write_text("benchpc\n", encoding="utf-8")
-    assert main(["deploy", "sgpower_nps1", "--no-start", "--no-enable"]) == 1
+    assert main(["deploy", "sg_power", "--no-start", "--no-enable"]) == 1
     assert "hesperus" in capsys.readouterr().err
-    assert not (host["etc"] / "sgpower_nps1.yaml").exists()
+    assert not (host["etc"] / "sg_power.yaml").exists()

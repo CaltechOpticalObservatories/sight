@@ -1,0 +1,22 @@
+# Live view of the wavefront sensor camera stream (Nuvu HNü 128) that the sg.wfs daemon writes.
+# atlas maps the stream read-only, so it never disturbs the writer.
+window:
+  title: SIGHT WFS camera (sg.wfs)
+display:
+  mode: single
+  zoom: 1.0
+save:
+  directory: ~/atlas_frames
+tools:
+  header: true
+  histogram: true
+  save_button: true
+  statistics:
+    enabled: true
+    update_hz: 1.0
+  shm:
+    enabled: true
+    segment_name: nuvu_frame
+    # Empty looks in MILK_SHM_DIR, then /milk/shm, as the daemon does
+    shm_dir: ""
+    display_fps_cap: 15.0

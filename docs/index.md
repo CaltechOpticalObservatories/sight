@@ -38,9 +38,9 @@ contributing
 
 operations/quickstart
 operations/startup
-operations/nuvu
+operations/wfs
 operations/atlas
-operations/bmc
+operations/dm
 operations/power
 operations/index
 ```

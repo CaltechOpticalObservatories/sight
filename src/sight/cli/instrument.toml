@@ -24,8 +24,8 @@ docs_url = "https://caltechopticalobservatories.github.io/sight/operations/index
 
 [help]
 # --help reads better with names an operator can actually type
-example_instance = "sgpower_nps1"
-example_subsystem = "sgpower"
+example_instance = "sg_power"
+example_subsystem = "sg"
 
 [secrets]
 # A config key ending in this names the variable holding a credential, never

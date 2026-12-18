@@ -3,9 +3,9 @@ BMC Kilo-DM: Testing on the SIGHT RTC
 =========================================
 
 How the deformable mirror is tested on ``sight-rtc`` (``hesperus``): the bring-up harness,
-the safety rules, how a session runs, testing through the ``sgdm/bmc`` daemon, and the
+the safety rules, how a session runs, testing through the ``sg/dm`` daemon, and the
 results so far. Building the host side is in :doc:`bmc_build` (``README.rst`` in this
-folder); everyday use of the daemon is in ``daemons/sgdm/README.md``.
+folder); everyday use of the daemon is in ``daemons/sg/dm_quickstart.md``.
 
 At a glance
 ===========
@@ -26,7 +26,7 @@ At a glance
    * - Harness
      - ``/opt/sight/app/bmc_build``, run with ``/opt/sight/venv``
    * - Daemon
-     - ``daemons/sgdm/bmc``, config ``config/sgdm/sgdm_bmc.yaml``, instance ``sgdm_bmc``;
+     - ``daemons/sg/dm``, config ``config/sg/sg_dm.yaml``, instance ``sg_dm``;
        checked on hardware with ``scripts/daemon_check.py``
    * - Configs
      - The driver's ``configs/sight``: ``bringup.toml`` (soft limits 0.0 to 0.4, no
@@ -86,7 +86,7 @@ Safety rules
 4. **Hardware steps run in** ``tmux -L bmc``: a tmux server started after joining
    ``bmc-dm`` (an older server cannot open the card), and a dropped SSH session cannot
    kill the step. ``kill -9`` and a crash leave the box holding the last shape.
-5. **One process uses the card at a time**: stop the ``sgdm_bmc`` daemon before a harness
+5. **One process uses the card at a time**: stop the ``sg_dm`` daemon before a harness
    script opens the mirror. A second open does work beside the daemon, but its close
    writes zeros to every actuator, whatever the daemon holds.
 6. **No driver changes in the middle of a round.** Log the finding, finish or stop the
@@ -108,7 +108,7 @@ when the box powers on.
 Testing through the daemon
 ==========================
 
-From first motion on, the mirror is driven through ``sgdm/bmc``, so every command passes
+From first motion on, the mirror is driven through ``sg/dm``, so every command passes
 its clip, neighbor-step guard and ramp. A round runs the daemon by hand from its own
 checkout, so the deployed ``/opt/sight/app`` (which other daemons use) stays untouched
 until the service phase.
@@ -124,7 +124,7 @@ Round setup, once, as ``hespy`` with no sudo:
    # the SDK's Python module, as /opt/sight/venv has it
    cp /opt/sight/venv/lib/python3.14/site-packages/bmc_sdk.pth ~/bmc_round/venv/lib/python3.14/site-packages/
 
-The round config is the shipped ``config/sgdm/sgdm_bmc.yaml`` with ``state_dir`` and
+The round config is the shipped ``config/sg/sg_dm.yaml`` with ``state_dir`` and
 ``history_dir`` under ``~/bmc_round``, plus ``transport: zmq``,
 ``bind: tcp://127.0.0.1:5650`` and ``discovery_enabled: false`` to keep the round off the
 shared broker. Start the daemon in ``tmux -L bmc`` with its output to a file, and stop it
@@ -133,7 +133,7 @@ with SIGTERM on its PID:
 .. code-block:: bash
 
    tmux -L bmc new-session -d -s daemon \
-       "exec ~/bmc_round/venv/bin/python daemons/sgdm/bmc -c ~/bmc_round/sgdm_bmc_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
+       "exec ~/bmc_round/venv/bin/python daemons/sg/dm -c ~/bmc_round/sg_dm_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
    kill -TERM "$(tmux -L bmc display -p -t daemon '#{pane_pid}')"
 
 Stop it with SIGTERM as above. A hangup (its terminal or tmux server closing) also ramps to
@@ -175,10 +175,10 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
      - Steps
      - Camera shows
    * - 0. Gate
-     - ``tools/check.sh``; ``tox -e py,lint`` on the tested commit; ``daemons/sgdm/bmc --help``
+     - ``tools/check.sh``; ``tox -e py,lint`` on the tested commit; ``daemons/sg/dm --help``
      - (no box)
    * - 1. Keywords
-     - ``kw list sgdm.bmc.%``, ``describe`` and ``show`` each; with the box off,
+     - ``kw list sg.dm.%``, ``describe`` and ``show`` each; with the box off,
        ``cardstatus`` reads the fiber down
      - (box off)
    * - 2. Connect
@@ -190,7 +190,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        (refused); ``dc send zero``
      - One spot growing
    * - 4. Map
-     - ``kw modify sgdm.bmc.bias zero``; ``dc send poke 0,0.1`` and ``647,0.1``;
+     - ``kw modify sg.dm.bias zero``; ``dc send poke 0,0.1`` and ``647,0.1``;
        ``dc send pattern`` with ``letter_f``, ``rows``, ``columns``, ``crosshair``, and
        ``grid`` at spacing 2 and its four offsets, all at 0.1
      - The map; the F the right way round
@@ -212,10 +212,10 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        ``dc send restore``; the same across a SIGTERM restart; ``dc state``
      - The same image back
    * - 9. Service, crash
-     - ``sight deploy sgdm_bmc``; ``sight stop`` at ``inst``; ``kill -9`` at ``inst``, then
-       ``dc state`` (``unconfirmed``, commands refused), ``kw modify sgdm.bmc.held saved``,
+     - ``sight deploy sg_dm``; ``sight stop`` at ``inst``; ``kill -9`` at ``inst``, then
+       ``dc state`` (``unconfirmed``, commands refused), ``kw modify sg.dm.held saved``,
        ``dc send restore``, ``dc send zero``; ``kill -9`` with actuator 309 at 0.05, box
-       power cycle, start, ``kw modify sgdm.bmc.held zero``
+       power cycle, start, ``kw modify sg.dm.held zero``
      - What the box holds after each restart, before any command
    * - 10. Handoff
      - With the daemon at zero, ``run.sh connect_check.py --hardware --cycles 1``; then
@@ -223,7 +223,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        ``dc send restore``
      - Zero at release, ``inst`` back
    * - 11. Dry run
-     - An engineer new to the daemon aligns from ``daemons/sgdm/README.md`` alone
+     - An engineer new to the daemon aligns from ``daemons/sg/dm_quickstart.md`` alone
      - Their alignment
 
 End every session with ``zero``, ``isconnected false`` and a SIGTERM stop. Keep

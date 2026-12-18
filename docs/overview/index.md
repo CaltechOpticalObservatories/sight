@@ -69,7 +69,7 @@ stateDiagram-v2
 
 | State | Software actions |
 |---|---|
-| Startup | Sequencer switches power on through the NPS daemon, checks each device daemon's status, deploys the relay through the BYM daemon. |
+| Startup | Sequencer switches power on through the power daemon (`sg.power`), checks each device daemon's status, deploys the relay through the BYM daemon. |
 | Ready | Sequencer waits for the end-of-slew signal from the TCS. |
 | Acquire | Sequencer points the laser and confirms the LGS on the wavefront sensor, then commands the RTC to close the loop. |
 | Correcting | RTC runs the loop at up to 1.8 kHz; the sequencer monitors loop status and lock. |

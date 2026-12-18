@@ -27,9 +27,9 @@ would write now.
 sudo ./systemd/install.sh --host-role hesperus alice bob   # admin, once per host
 
 # operators, no sudo, once in sight-ops:
-sight deploy sgpower_nps1       # copy files from the repo, enable, start
+sight deploy sg_power       # copy files from the repo, enable, start
 sight deploy --new              # everything the repo has that this host doesn't
 sight status
-sight logs sgpower_nps1 -f
+sight logs sg_power -f
 sight doctor                    # why isn't it working?
 ```

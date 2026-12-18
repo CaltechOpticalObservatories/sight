@@ -25,13 +25,13 @@ flowchart LR
 ## How it fits together
 
 There is one systemd **template** unit, `sight@.service`. Each running daemon
-is an **instance** of it, named after the instance: `sight@sgpower_nps1`. An
+is an **instance** of it, named after the instance: `sight@sg_power`. An
 instance is defined by two files in the repository:
 
 | File | What it says |
 |---|---|
 | `systemd/instances/<name>.env` | the daemon script to run (`SIGHT_DAEMON`, relative to `daemons/`) and the host that runs it (`SIGHT_HOST`) |
-| `config/<group>/<name>.yaml` | the daemon's config: addresses, outlet names, which variables hold its login |
+| `config/sg/<name>.yaml` | the daemon's config: addresses, outlet names, which variables hold its login |
 
 `sight deploy <name>` copies both into `/etc/sight`, which is what the unit
 reads. Credentials are never in either file. A config names environment
@@ -49,9 +49,25 @@ instrumentctl, and anything naming SIGHT is fixed here.
 
 | Instance | Daemon | Device | Host |
 |---|---|---|---|
-| `sgpower_nps1` | `sgpower/wti_pdu` | WTI NPS network power switch, rack | hesperus |
-| `sgwfs_nuvu` | `sgwfs/nuvu` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | hesperus |
-| `sgdm_bmc` | `sgdm/bmc` | BMC kilo-DM deformable mirror | hesperus |
+| `sg_power` | `sg/power` | WTI NPS network power switch, rack | hesperus |
+| `sg_wfs` | `sg/wfs` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | hesperus |
+| `sg_dm` | `sg/dm` | BMC kilo-DM deformable mirror | hesperus |
+
+## Naming
+
+Every daemon follows the same rule, so a name says what the device does, not who made it:
+
+| Item | Rule | Example |
+|---|---|---|
+| Group | Always `sg`, the only libby group | `sg` |
+| Peer | The device's role, never its vendor; a second device of a role is numbered | `wfs`, `dm`, `power`, later `fsm`, `wfs2` |
+| Keywords | `sg.<peer>.<keyword>` | `sg.wfs.ccdtemp` |
+| Instance | `sg_<peer>` | `sg_wfs` |
+| Daemon script | `daemons/sg/<peer>` | `daemons/sg/wfs` |
+| Config | `config/sg/sg_<peer>.yaml`, with `group_id: sg` and `peer_id: <peer>` | `config/sg/sg_wfs.yaml` |
+
+The vendor and model go in the daemon's description, its config comments and the docs. The
+drivers keep their own names (`nuvu`, `bmc_dm`, `pdu`, `galil`).
 
 ## Setting up a host
 
@@ -107,11 +123,11 @@ every subcommand, and each takes `--help`.
 
 ```bash
 sight status                     # every deployed daemon: running? at boot? since when?
-sight status -v sgpower_nps1     # in detail: files, PID, exit code, last log lines
-sight start sgpower              # every deployed sgpower_* daemon
-sight stop sgpower_nps1
-sight restart sgpower_nps1       # e.g. after editing /etc/sight/sgpower_nps1.yaml
-sight logs sgpower_nps1 -f       # follow its log
+sight status -v sg_power     # in detail: files, PID, exit code, last log lines
+sight start sg                   # every deployed sg_* daemon
+sight stop sg_power
+sight restart sg_power       # e.g. after editing /etc/sight/sg_power.yaml
+sight logs sg_power -f       # follow its log
 sight doctor                     # what is wrong with this host or account, and the fix
 ```
 
@@ -122,8 +138,9 @@ it come up at every boot. `sight deploy` does both.
 
 A second unit of a device SIGHT already supports needs no new code:
 
-1. Add `config/<group>/<name>.yaml`, copying an existing one or
-   `config/example/`. Name the login variables with `*_env` keys.
+1. Add `config/sg/sg_<peer>.yaml`, copying an existing one or
+   `config/example/`, with a numbered peer (see [Naming](#naming)). Name the login
+   variables with `*_env` keys.
 2. Add `systemd/instances/<name>.env` with `SIGHT_DAEMON` and `SIGHT_HOST`.
 3. Add it to the table above and to the daemon table in the README.
 4. Merge it, then on the host: `sight update` and `sight deploy <name>`. Add

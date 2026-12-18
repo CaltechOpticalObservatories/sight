@@ -7,16 +7,16 @@ disturbs the daemon or the frame grabber, and you can open and close it at any t
 
 atlas comes with sight. It is a submodule of the repository (`external/atlas`), and
 `install.sh` puts it in `/opt/sight/venv` next to `sight` and `libby`, so it is on the
-`hespy` PATH. The profile `sight_nuvu`, which ships with sight, sets it up for the camera,
+`hespy` PATH. The profile `sight_wfs`, which ships with sight, sets it up for the camera,
 so there is nothing to configure.
 
 ```mermaid
 flowchart LR
-    LIBBY["libby<br/>sgwfs.nuvu.isstreaming"]
-    DAEM["sgwfs_nuvu daemon"]
+    LIBBY["libby<br/>sg.wfs.isstreaming"]
+    DAEM["sg_wfs daemon"]
     GRAB["hwacq-edttake"]
     SHM["/milk/shm/nuvu_frame.im.shm"]
-    ATLAS["atlas --profile sight_nuvu"]
+    ATLAS["atlas --profile sight_wfs"]
 
     LIBBY --> DAEM -->|starts and stops| GRAB -->|writes| SHM -->|read only| ATLAS
 
@@ -27,7 +27,7 @@ flowchart LR
 
 ## Quickstart
 
-Two people, as for every camera session in {doc}`nuvu`: the **bench operator** owns the
+Two people, as for every camera session in {doc}`wfs`: the **bench operator** owns the
 light and says *go* before every powered step; you run the commands on hesperus.
 
 1. **Log in with X forwarding**, so atlas can open its window on your screen. On a Mac,
@@ -36,38 +36,38 @@ light and says *go* before every powered step; you run the commands on hesperus.
    ```bash
    ssh -X hespy@sight.caltech.edu
    echo $DISPLAY                   # set, e.g. localhost:10.0
-   atlas --list-profiles           # sight_nuvu is listed
+   atlas --list-profiles           # sight_wfs is listed
    ```
 
 2. **Check the camera daemon runs**, and start it if it does not.
 
    ```bash
-   sight status sgwfs_nuvu
-   sight start sgwfs_nuvu          # only if it was not running
-   libby show sgwfs.nuvu.streamstatus
+   sight status sg_wfs
+   sight start sg_wfs          # only if it was not running
+   libby show sg.wfs.streamstatus
    ```
 
 3. **Open atlas and connect it to the stream.** The `&` keeps the terminal free for
    `libby`.
 
    ```bash
-   atlas --profile sight_nuvu &
+   atlas --profile sight_wfs &
    ```
 
    Choose **Tools → Shared Memory → Connect to nuvu_frame**. The status bar shows
    `SHM: reading nuvu_frame`. If the camera is not streaming yet, atlas waits for the
    stream and starts showing frames once it exists.
 
-4. **Start frames through the daemon**, following the session in {doc}`nuvu` and only
+4. **Start frames through the daemon**, following the session in {doc}`wfs` and only
    after the bench operator's go: connect, close the shutter, set the exposure, then
    stream.
 
    ```bash
-   libby modify --timeout 60 sgwfs.nuvu.isconnected true
-   libby modify sgwfs.nuvu.shutter close
-   libby modify sgwfs.nuvu.exposuretime 10          # ms
-   libby modify sgwfs.nuvu.isstreaming true
-   libby show sgwfs.nuvu.streamstatus               # ok: 128x134 uint16, frames rising
+   libby modify --timeout 60 sg.wfs.isconnected true
+   libby modify sg.wfs.shutter close
+   libby modify sg.wfs.exposuretime 10          # ms
+   libby modify sg.wfs.isstreaming true
+   libby show sg.wfs.streamstatus               # ok: 128x134 uint16, frames rising
    ```
 
    The image in atlas now updates, and the statistics panel shows the frame's mean,
@@ -76,17 +76,17 @@ light and says *go* before every powered step; you run the commands on hesperus.
 5. **Watch Max in the statistics panel.** Nothing in the daemon checks the frames for too
    much light, so this is your check. The stop limits for each test are in
    {doc}`../nuvu_testing`. If Max climbs past them, block the light, then
-   `libby modify sgwfs.nuvu.safe 1`.
+   `libby modify sg.wfs.safe 1`.
 
 6. **Save frames** if you need them: set **Frames** on the toolbar and press
    **Save Frame** (Ctrl+S). Files go to `~/atlas_frames/<YYYYMMDD>/` (UTC).
 
-7. **Finish:** stop streaming, make the camera safe and end the session as {doc}`nuvu`
+7. **Finish:** stop streaming, make the camera safe and end the session as {doc}`wfs`
    says. Close atlas whenever you like; it changes nothing on the camera.
 
    ```bash
-   libby modify sgwfs.nuvu.isstreaming false
-   libby modify sgwfs.nuvu.safe 1
+   libby modify sg.wfs.isstreaming false
+   libby modify sg.wfs.safe 1
    ```
 
 To look at saved frames later, without the camera: `atlas --mode tile
@@ -102,7 +102,7 @@ To look at saved frames later, without the camera: `atlas --mode tile
 | Panels | Header, statistics (1 Hz), histogram | Mean, median, min and max of the frame or of a region |
 | Saving | **Save Frame** button and a **Frames** count | Files go to `~/atlas_frames/<YYYYMMDD>/` |
 
-The profile file is `src/sight/atlas_profiles/sight_nuvu.yaml`. To change a setting for one
+The profile file is `src/sight/atlas_profiles/sight_wfs.yaml`. To change a setting for one
 session, write your own YAML (see the atlas
 [configuration reference](https://caltechopticalobservatories.github.io/atlas/configuration.html))
 and add `--config mine.yaml`; it overrides the profile.
@@ -133,7 +133,7 @@ of sight. To bring a host that was set up before atlas came in up to date:
 
 ```bash
 sudo /opt/sight/app/systemd/install.sh --checkout main   # also checks out the atlas submodule
-atlas --list-profiles                                     # as hespy: sight_nuvu is listed
+atlas --list-profiles                                     # as hespy: sight_wfs is listed
 ```
 
 Without `--checkout`, run `sudo git -C /opt/sight/app submodule update --init` first;
@@ -150,6 +150,6 @@ from the lock with `--locked`, refuses to run.
 | `atlas: command not found` | Log in again so `/etc/profile.d/sight.sh` sets PATH, or run `/opt/sight/venv/bin/atlas` |
 | `could not connect to display` | Log in with `ssh -X`; check `echo $DISPLAY` is set |
 | `Could not load the Qt platform plugin "xcb"` | The host lacks some of Qt's X libraries. `ldd $(find /opt/sight/venv -name libqxcb.so) \| grep 'not found'` names them; ask the software team to install those packages (`libxcb-*`, `libxkbcommon-x11-0`, `libgl1`) |
-| `unknown profile 'sight_nuvu'` | The host was installed before atlas came in; see [Installing and updating](#installing-and-updating-admins) |
-| Connected, but no frames | The camera is not streaming: `libby show sgwfs.nuvu.streamstatus` |
+| `unknown profile 'sight_wfs'` | The host was installed before atlas came in; see [Installing and updating](#installing-and-updating-admins) |
+| Connected, but no frames | The camera is not streaming: `libby show sg.wfs.streamstatus` |
 | Frames are slow over SSH | Lower the display rate; X forwarding over a slow link redraws slowly |
