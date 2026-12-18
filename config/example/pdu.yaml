@@ -1,12 +1,13 @@
-# Example configuration for the WTI NPS PDU daemon
+# Example configuration for the power daemon (sg.power), for a WTI NPS PDU
 #
-# Copy this file into the relevant group's config directory (config/sgpower/)
+# For a second switch, copy this file to config/sg/sg_power2.yaml with peer_id power2,
+# and add systemd/instances/sg_power2.env
 #
 # Usage:
-#   daemons/sgpower/wti_pdu -c config/example/pdu.yaml
+#   daemons/sg/power -c config/example/pdu.yaml
 
-peer_id: example_pdu
-group_id: example
+peer_id: power2
+group_id: sg
 
 # Optional: the broker defaults to sight.caltech.edu, with credentials from
 # SIGHT_RABBITMQ_USER and SIGHT_RABBITMQ_PASSWORD. Set SIGHT_BROKER_HOST, or

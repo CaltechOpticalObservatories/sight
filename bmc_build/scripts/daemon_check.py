@@ -1,4 +1,4 @@
-"""Check the sgdm/bmc daemon on hardware: predict each command, send it, compare
+"""Check the sg/dm daemon on hardware: predict each command, send it, compare
 
 Predictions use the daemon's own shape and guard code and read the guard, ramp, soft limits
 and bias from its keywords, so a pass shows a command went through the daemon, the guard and
@@ -34,7 +34,7 @@ from libby.errors import KeywordError
 from numpy.typing import NDArray
 
 SIGHT_ROOT: Final = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(SIGHT_ROOT / "daemons" / "sgdm"))
+sys.path.insert(0, str(SIGHT_ROOT / "daemons" / "sg"))
 # pylint: disable=wrong-import-position
 from dm_motion import MotionLimits, Routine, check, max_neighbor_step
 from dm_shapes import (
@@ -45,7 +45,7 @@ from dm_shapes import (
     zernike_surface,
 )
 
-PEER: Final = "sgdm.bmc"
+PEER: Final = "sg.dm"
 CLIENT_ID: Final = "daemon-check"
 # For a zmq daemon; the CLI's own default port (5651) stays free for libby show and modify
 CLIENT_BIND: Final = "tcp://127.0.0.1:5652"
