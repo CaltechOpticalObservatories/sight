@@ -1,7 +1,7 @@
 # SIGHT LGS wavefront sensor camera: Nuvu HNü 128 EMCCD on the EDT VisionLink F1
 #
 # Usage:
-#   daemons/sg/wfs -c config/sg/sg_wfs.yaml
+#   daemons/wfs/wfs -c config/sg/sg_wfs.yaml
 #
 # The hardware section has keyword arguments of the driver's NuvuSerialCamera (nuvu_serial);
 # unknown keys stop the daemon at start.

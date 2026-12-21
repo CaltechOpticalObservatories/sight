@@ -49,7 +49,7 @@ Keyword names are lowercase letters only; states start with 'is', and units are 
 keyword's metadata rather than its name.
 
 Usage:
-    daemons/sg/dm -c config/sg/sg_dm.yaml
+    daemons/dm/dm -c config/sg/sg_dm.yaml
 """
 import argparse
 import dataclasses
@@ -77,6 +77,7 @@ from bmc_dm import (
     read_shape,
 )
 from dm_card import CardStatus
+from dm_keywords import LIST_SEPARATOR, SHAPE_FILES, ZERO_BIAS, register
 from dm_motion import (
     Checked,
     MotionLimits,
@@ -94,7 +95,6 @@ from dm_shapes import (
     poke_surface,
     zernike_surface,
 )
-from libby.keyword import Field
 
 from sight.driverdaemon import SightDriverDaemon
 
@@ -103,6 +103,8 @@ REPO_DIR: Final = Path(__file__).resolve().parents[2]
 DRIVER_DIR: Final = Path(bmc_dm.__file__).resolve().parent
 STATE_DIR: Final = Path("/var/lib/sight/dm")
 SAVED_SHAPES_FOLDER: Final = "shapes"
+# Where operators copy shape files in: the service cannot read home folders or /tmp
+SHAPE_FILES_FOLDER: Final = "files"
 HISTORY_DIR: Final = Path("/var/log/sight/sg_dm")
 # Where the state lived while the daemon was sgdm_bmc; starting without moving it would lose
 # the saved shapes and the restore point
@@ -112,12 +114,8 @@ LEGACY_STATE_DIR: Final = Path("/var/lib/sight/bmc")
 MAX_NEIGHBOR_STEP: Final = 0.15
 RAMP_STEP: Final = 0.05
 RAMP_DWELL_S: Final = 0.01
-CONNECT_TIMEOUT_S: Final = 30.0
-COMMAND_TIMEOUT_S: Final = 30.0
 VALUE_SEPARATOR: Final = ","
-LIST_SEPARATOR: Final = ";"
 NO_SENSOR: Final = "not enforced: no sensor"
-ZERO_BIAS: Final = "zero"
 GIT_TIMEOUT_S: Final = 5.0
 UNKNOWN_COMMIT: Final = "unknown"
 # In the state folder while the mirror is released, so a restart does not take it back
@@ -337,11 +335,12 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         self._close()
 
     def _state_dir(self) -> Path:
-        """Create and return the folder for the last command and saved shapes."""
+        """Create and return the folder for the last command and saved shapes, with the
+        folder operators copy shape files into."""
         state_dir = _path(self.get_config("state_dir", str(STATE_DIR)), "state_dir")
         _refuse_unmoved_state(state_dir)
         try:
-            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / SHAPE_FILES_FOLDER).mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise RuntimeError(f"cannot create state_dir {state_dir}: {error}; the sight@ unit "
                                "needs StateDirectory=sight") from error
@@ -360,210 +359,96 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
                                    logfile=self.driver_logfile())
 
     def _register_daemon_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.bool("isconnected",
-                      setter=self._set_connected,
-                      getter=self._connected,
-                      timeout_s=CONNECT_TIMEOUT_S,
-                      description="Daemon's connection to the mirror; write true to connect "
-                                  "(nothing is sent), false to ramp to zero and disconnect.")
-        registry.string("status",
-                        getter=self._status,
-                        description="Mirror state, command range, largest neighbor step and "
-                                    "last command, or 'off: not connected'.")
-        registry.string("held",
-                        getter=lambda: UNCONFIRMED if self._unconfirmed else "confirmed",
-                        setter=self._confirm_held,
-                        validator=lambda value: None if value in HELD else
-                        f"held must be one of {', '.join(HELD)}",
-                        timeout_s=COMMAND_TIMEOUT_S,
-                        description="After an unclean stop every command waits for this: write "
-                                    "saved if the box kept the last session's shape, zero if "
-                                    "it was power-cycled. Reads unconfirmed or confirmed.")
-        registry.trigger("safe",
-                         action=self._zero,
-                         timeout_s=COMMAND_TIMEOUT_S,
-                         description="Ramp every actuator to zero; stays connected.")
-        registry.trigger("shutdown",
-                         action=self._shutdown,
-                         description="Ramp to zero, disconnect and stop this daemon.")
+        add = functools.partial(register, self.keyword_registry)
+        add("isconnected", setter=self._set_connected, getter=self._connected)
+        add("status", getter=self._status)
+        add("held", getter=lambda: UNCONFIRMED if self._unconfirmed else "confirmed",
+            setter=self._confirm_held,
+            validator=lambda value: None if value in HELD else
+            f"held must be one of {', '.join(HELD)}")
+        add("safe", action=self._zero)
+        add("shutdown", action=self._shutdown)
 
     def _register_identity_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.string("serialnumber",
-                        getter=lambda: self.dm.config.serial_number or "",
-                        description="Mirror serial number, from the driver config.")
-        registry.string("configname",
-                        getter=lambda: self.dm.config.name,
-                        description="Name of the driver config the daemon runs.")
-        registry.int("actuators",
-                     getter=lambda: self.dm.actuator_map.num_actuators,
-                     description="Number of actuators.")
-        registry.float("vlim",
-                       getter=self._vlim,
-                       units="V",
-                       description="Voltage a command of 1 gives, from BMC's profile.")
+        add = functools.partial(register, self.keyword_registry)
+        add("serialnumber", getter=lambda: self.dm.config.serial_number or "")
+        add("configname", getter=lambda: self.dm.config.name)
+        add("actuators", getter=lambda: self.dm.actuator_map.num_actuators)
+        add("vlim", getter=self._vlim)
 
     def _register_limit_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.float("minimum",
-                       getter=lambda: self.dm.config.soft_limits[0],
-                       description="Lower soft limit; lower values are clipped to it.")
-        registry.float("maximum",
-                       getter=lambda: self.dm.config.soft_limits[1],
-                       description="Upper soft limit; higher values are clipped to it.")
-        registry.float("maxneighborstep",
-                       getter=lambda: self.limits.max_neighbor_step,
-                       description="Largest difference between grid neighbors a command may "
-                                   "have after clipping; larger ones are refused.")
-        registry.float("rampstep",
-                       getter=lambda: self.limits.ramp_step,
-                       description="Largest change of any actuator in one ramp step.")
+        add = functools.partial(register, self.keyword_registry)
+        add("minimum", getter=lambda: self.dm.config.soft_limits[0])
+        add("maximum", getter=lambda: self.dm.config.soft_limits[1])
+        add("maxneighborstep", getter=lambda: self.limits.max_neighbor_step)
+        add("rampstep", getter=lambda: self.limits.ramp_step)
 
     def _register_flat_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.string("flats",
-                        getter=lambda: LIST_SEPARATOR.join(sorted(self.dm.config.flats)),
-                        description=f"Flats in the driver config, separated by "
-                                    f"'{LIST_SEPARATOR}'.")
-        registry.string("defaultflat",
-                        getter=lambda: self.dm.config.default_flat or "",
-                        description="The flat flatten applies; empty without one.")
-        registry.trigger("flatten",
-                         action=self._flatten,
-                         timeout_s=COMMAND_TIMEOUT_S,
-                         description="Ramp to the default flat.")
-        registry.string("flat",
-                        getter=lambda: self._last.flat,
-                        setter=self._apply_flat,
-                        validator=self._check_flat,
-                        timeout_s=COMMAND_TIMEOUT_S,
-                        description="Write a flat's name to ramp to it; reads the flat last "
-                                    "applied, empty after any other command.")
+        add = functools.partial(register, self.keyword_registry)
+        add("flats", getter=lambda: LIST_SEPARATOR.join(sorted(self.dm.config.flats)))
+        add("defaultflat", getter=lambda: self.dm.config.default_flat or "")
+        add("flatten", action=self._flatten)
+        add("flat", getter=lambda: self._last.flat, setter=self._apply_flat,
+            validator=self._check_flat)
 
     def _register_command_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.trigger("zero",
-                         action=self._zero,
-                         timeout_s=COMMAND_TIMEOUT_S,
-                         description="Ramp every actuator to zero (0 V).")
-        registry.trigger("restore",
-                         action=self._restore,
-                         timeout_s=COMMAND_TIMEOUT_S,
-                         description="Ramp to the shape held when the mirror last closed.")
+        add = functools.partial(register, self.keyword_registry)
+        add("zero", action=self._zero)
+        add("restore", action=self._restore)
 
     def _register_shape_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.string("shapes", getter=lambda: LIST_SEPARATOR.join(self.shapes.names()),
-                        description=f"Versioned and saved shapes, separated by "
-                                    f"'{LIST_SEPARATOR}'.")
-        registry.string("shape", getter=lambda: self._last.shape, setter=self._apply_shape,
-                        timeout_s=COMMAND_TIMEOUT_S,
-                        description="Ramp to a shape by name or absolute path; reads the last.")
-        registry.dict("command", getter=lambda: {"values": self._mirror_vector().tolist()},
-                      setter=self._apply_command, timeout_s=COMMAND_TIMEOUT_S,
-                      fields={"values": Field("any", description="648 values or 28 x 28"),
-                              "note": Field("string", required=False, description="Why")},
-                      description="Ramp to values or a surface; reads what the mirror holds.")
-        registry.dict("actuator", setter=self._apply_actuator, timeout_s=COMMAND_TIMEOUT_S,
-                      fields={"index": "int", "value": "float"},
-                      description="Ramp one actuator to value; the rest stay as they are.")
-        registry.dict("saveshape", setter=self._save_shape,
-                      fields={"name": "string",
-                              "note": Field("string", required=False, description="What for")},
-                      description="Save what the mirror holds as a new shape.")
+        add = functools.partial(register, self.keyword_registry)
+        shape_files = _started(self._state, "state folder") / SHAPE_FILES_FOLDER
+        add("shapes", getter=lambda: LIST_SEPARATOR.join(self.shapes.names()))
+        add("shape", getter=lambda: self._last.shape, setter=self._apply_shape,
+            substitutions={SHAPE_FILES: str(shape_files)})
+        add("command", getter=lambda: {"values": self._mirror_vector().tolist()},
+            setter=self._apply_command)
+        add("actuator", setter=self._apply_actuator)
+        add("saveshape", setter=self._save_shape)
 
     def _register_pattern_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.string("bias", getter=lambda: self._bias, setter=self._set_bias,
-                        validator=self._check_bias,
-                        description=f"Flat or '{ZERO_BIAS}' that poke, zernike and pattern "
-                                    "add to.")
-        registry.string("poke", setter=self._poke, timeout_s=COMMAND_TIMEOUT_S,
-                        description="Ramp to the bias plus 'actuator,amplitude' pokes.")
-        registry.string("zernike", setter=self._zernike, timeout_s=COMMAND_TIMEOUT_S,
-                        description="Ramp to the bias plus 'noll,amplitude' Zernikes.")
-        registry.dict("pattern", setter=self._apply_pattern, timeout_s=COMMAND_TIMEOUT_S,
-                      fields={"name": "string", "amplitude": "float",
-                              "parameters": Field("any", required=False,
-                                                  description="The pattern's arguments")},
-                      description="Ramp to the bias plus amplitude times a driver pattern.")
+        add = functools.partial(register, self.keyword_registry)
+        add("bias", getter=lambda: self._bias, setter=self._set_bias,
+            validator=self._check_bias)
+        add("poke", setter=self._poke)
+        add("zernike", setter=self._zernike)
+        add("pattern", setter=self._apply_pattern)
 
     def _register_routine_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.dict("routine", setter=self._start_routine, timeout_s=COMMAND_TIMEOUT_S,
-                      fields={"name": "string",
-                              "parameters": Field("any", required=False,
-                                                  description="The routine's arguments")},
-                      description="Check a routine on the bias, then run it in the background.")
-        registry.trigger("routinestop", timeout_s=COMMAND_TIMEOUT_S,
-                         action=lambda: self._stop_routine("routinestop", return_to_bias=True),
-                         description="Stop the routine and ramp back to its bias.")
-        registry.string("routinestatus", getter=lambda: self.routines.status,
-                        description="'idle', 'running <name>: step i of n' or how it ended.")
+        add = functools.partial(register, self.keyword_registry)
+        add("routine", setter=self._start_routine)
+        add("routinestop",
+            action=lambda: self._stop_routine("routinestop", return_to_bias=True))
+        add("routinestatus", getter=lambda: self.routines.status)
 
     def _register_card_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.string("cardstatus", getter=lambda: self._read_card().summary(),
-                        timeout_s=COMMAND_TIMEOUT_S,
-                        description="Card and driver box status, 'ok: ...' or 'problems: ...'.")
-        registry.bool("fiberlink", getter=self._fiber_link, timeout_s=COMMAND_TIMEOUT_S,
-                      description="Fiber link to the driver box up (channel and lane).")
-        registry.bool("highvoltage", getter=lambda: self._read_card().flag("hv", "hv_on"),
-                      timeout_s=COMMAND_TIMEOUT_S,
-                      description="Driver box reports high voltage on.")
+        add = functools.partial(register, self.keyword_registry)
+        add("cardstatus", getter=lambda: self._read_card().summary())
+        add("fiberlink", getter=self._fiber_link)
+        add("highvoltage", getter=lambda: self._read_card().flag("hv", "hv_on"))
 
     def _register_report_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.string("mirrorstate",
-                        getter=self._mirror_state,
-                        description="off (disconnected), zeroed (every actuator at 0), "
-                                    "holding (a shape), unconfirmed (after a crash, until "
-                                    "held) or released (the fast control has it).")
-        registry.string("lastcommand",
-                        getter=self._last_command,
-                        description="What the daemon last sent, with how many values were "
-                                    "clipped; empty since connect until the first command.")
-        registry.string("lastcommandtime",
-                        getter=self._last_command_time,
-                        description="When the last command was sent, ISO 8601 UTC; empty "
-                                    "until the first command.")
-        registry.string("commandrange",
-                        getter=lambda: _pair(self._mirror_vector()),
-                        description="Smallest and largest value on the mirror, as 'min,max'.")
-        registry.int("atlimit",
-                     getter=self._at_limit,
-                     description="Actuators at either soft limit.")
-        registry.float("neighborstep",
-                       getter=lambda: max_neighbor_step(self.dm.actuator_map,
-                                                        self._mirror_vector()),
-                       description="Largest difference between grid neighbors on the mirror.")
-        registry.string("volts",
-                        getter=lambda: _pair(self._mirror_vector(), self._vlim()),
-                        description="Smallest and largest actuator voltage, as 'min,max' "
-                                    "in V.")
+        add = functools.partial(register, self.keyword_registry)
+        add("mirrorstate", getter=self._mirror_state)
+        add("lastcommand", getter=self._last_command)
+        add("lastcommandtime", getter=self._last_command_time)
+        add("commandrange", getter=lambda: _pair(self._mirror_vector()))
+        add("atlimit", getter=self._at_limit)
+        add("neighborstep",
+            getter=lambda: max_neighbor_step(self.dm.actuator_map, self._mirror_vector()))
+        add("volts", getter=lambda: _pair(self._mirror_vector(), self._vlim()))
 
     def _register_interlock_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.float("humidity",
-                       getter=_no_humidity_sensor,
-                       units="%",
-                       description="Relative humidity at the mirror; no sensor yet.")
-        registry.string("humidityinterlock",
-                        getter=lambda: NO_SENSOR,
-                        description="Humidity interlock state; once a sensor is fitted, "
-                                    "humidity at the limit zeroes the mirror.")
+        add = functools.partial(register, self.keyword_registry)
+        add("humidity", getter=_no_humidity_sensor)
+        add("humidityinterlock", getter=lambda: NO_SENSOR)
 
     def _register_handoff_keywords(self) -> None:
-        registry = self.keyword_registry
-        registry.trigger("release", action=self._release, timeout_s=COMMAND_TIMEOUT_S,
-                         description="Hand the mirror to the fast control by handoff.route.")
-        registry.trigger("takeover", action=self._takeover, timeout_s=CONNECT_TIMEOUT_S,
-                         description="Take the mirror back from the fast control, reading "
-                                     "only.")
-        registry.string("handoffroute", getter=lambda: str(self._route),
-                        description="How release hands over: undecided, shared, "
-                                    "close_no_zero or close.")
+        add = functools.partial(register, self.keyword_registry)
+        add("release", action=self._release)
+        add("takeover", action=self._takeover)
+        add("handoffroute", getter=lambda: str(self._route))
 
     def _log_refusals(self) -> None:
         """Log each refused write with its reason; libby only returns it to the client."""

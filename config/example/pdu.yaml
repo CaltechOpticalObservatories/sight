@@ -4,7 +4,7 @@
 # and add systemd/instances/sg_power2.env
 #
 # Usage:
-#   daemons/sg/power -c config/example/pdu.yaml
+#   daemons/power/power -c config/example/pdu.yaml
 
 peer_id: power2
 group_id: sg

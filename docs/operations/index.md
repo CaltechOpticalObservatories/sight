@@ -49,9 +49,9 @@ instrumentctl, and anything naming SIGHT is fixed here.
 
 | Instance | Daemon | Device | Host |
 |---|---|---|---|
-| `sg_power` | `sg/power` | WTI NPS network power switch, rack | hesperus |
-| `sg_wfs` | `sg/wfs` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | hesperus |
-| `sg_dm` | `sg/dm` | BMC kilo-DM deformable mirror | hesperus |
+| `sg_power` | `power/power` | WTI NPS network power switch, rack | hesperus |
+| `sg_wfs` | `wfs/wfs` | Nuvu HNü 128 EMCCD, LGS wavefront sensor | hesperus |
+| `sg_dm` | `dm/dm` | BMC kilo-DM deformable mirror | hesperus |
 
 ## Naming
 
@@ -63,7 +63,7 @@ Every daemon follows the same rule, so a name says what the device does, not who
 | Peer | The device's role, never its vendor; a second device of a role is numbered | `wfs`, `dm`, `power`, later `fsm`, `wfs2` |
 | Keywords | `sg.<peer>.<keyword>` | `sg.wfs.ccdtemp` |
 | Instance | `sg_<peer>` | `sg_wfs` |
-| Daemon script | `daemons/sg/<peer>` | `daemons/sg/wfs` |
+| Daemon script | `daemons/<peer>/<peer>`, with its helper modules beside it | `daemons/wfs/wfs` |
 | Config | `config/sg/sg_<peer>.yaml`, with `group_id: sg` and `peer_id: <peer>` | `config/sg/sg_wfs.yaml` |
 
 The vendor and model go in the daemon's description, its config comments and the docs. The

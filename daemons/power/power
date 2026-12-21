@@ -9,7 +9,7 @@ keywords with the ones the NPS does support: state, a read-only name, busy,
 boot delay and power cycle.
 
 Usage:
-    daemons/sg/power -c config/sg/sg_power.yaml
+    daemons/power/power -c config/sg/sg_power.yaml
 """
 
 from typing import Any, Dict, Optional

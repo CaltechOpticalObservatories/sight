@@ -49,7 +49,7 @@ Each layer depends on the one below it::
    * - ``run.sh``, ``scripts/``
      - Launcher and bring-up scripts (``testing.rst``)
    * - ``scripts/daemon_check.py``
-     - Hardware checks through the running ``sg/dm`` daemon: predict each command,
+     - Hardware checks through the running ``sg.dm`` daemon: predict each command,
        send it, compare the readback and history; routines, state and Zernike fits
    * - ``tests/``, ``pyproject.toml``
      - Tests for the scripts against a fake SDK and a stub ``bmc_ltest``; tool settings

@@ -9,7 +9,7 @@ import pytest
 from libby.keyword_registry import KeywordRegistry
 from pdu import wti_nps
 
-DAEMON_DIR = pathlib.Path(__file__).resolve().parents[2] / "daemons" / "sg"
+DAEMON_DIR = pathlib.Path(__file__).resolve().parents[2] / "daemons" / "power"
 PROMPT = "NPS> "
 
 
@@ -78,7 +78,7 @@ class FakeNps:
 
 
 def load_daemon_script(name):
-    """Import an extensionless daemon script from daemons/sg."""
+    """Import an extensionless daemon script from daemons/power."""
     path = str(DAEMON_DIR / name)
     loader = importlib.machinery.SourceFileLoader(name, path)
     spec = importlib.util.spec_from_loader(name, loader)
