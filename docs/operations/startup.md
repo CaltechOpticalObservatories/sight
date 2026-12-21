@@ -41,10 +41,11 @@ flowchart LR
 3. **Check hesperus is ready for the camera.** Each line shows what you should see.
 
    ```bash
-   uname -r                         # ends in -realtime
-   cat /sys/module/edt_pci_pdv/srcversion   # 38A1C0CA3BF007F52131B1A, the patched EDT driver
-   df -h /milk/shm                  # Filesystem tmpfs
-   ping -c 1 192.168.1.11           # the bench PDU answers
+   uname -r                # ends in -realtime
+   # 38A1C0CA3BF007F52131B1A, the patched EDT driver
+   cat /sys/module/edt_pci_pdv/srcversion
+   df -h /milk/shm         # Filesystem tmpfs
+   ping -c 1 192.168.1.11  # the bench PDU answers
    ```
 
    If the kernel is not `-realtime` or the EDT driver is missing or reads differently,
@@ -54,9 +55,9 @@ flowchart LR
 4. **Check the daemons run and the broker answers.**
 
    ```bash
-   sight status                     # sg_wfs and sg_dm: active
-   libby list sg.wfs.%              # the broker and the camera daemon answer
-   libby show sg.dm.status       # zeroed: the mirror daemon holds the mirror at 0 V
+   sight status             # sg_wfs and sg_dm: active
+   libby list sg.wfs.%      # the broker and the camera daemon answer
+   libby show sg.dm.status  # zeroed: the mirror daemon holds the mirror at 0 V
    ```
 
    If `sg_wfs` is `inactive`, start it and check it answers (with the camera off it
@@ -64,7 +65,7 @@ flowchart LR
 
    ```bash
    sight start sg_wfs
-   libby show sg.wfs.isconnected    # False
+   libby show sg.wfs.isconnected  # False
    ```
 
    If `sg_dm` is `inactive`, start it. It connects to the mirror's card and sends
@@ -72,7 +73,7 @@ flowchart LR
 
    ```bash
    sight start sg_dm
-   libby show sg.dm.status       # zeroed
+   libby show sg.dm.status  # zeroed
    ```
 
    If the mirror's `status` reads anything but `zeroed`, follow

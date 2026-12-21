@@ -9,6 +9,10 @@ frames itself and **nothing checks the frames for too much light.**
 Keywords are `sg.wfs.<keyword>`. The full test procedure, with measured results, is
 {doc}`../nuvu_testing`; the host build is {doc}`../nuvu_build`.
 
+```{tip}
+Every command on one page, ready to copy: {doc}`wfs_commands`.
+```
+
 ```{warning}
 **This camera can be destroyed in ways the warranty does not cover.** Read the safety
 rules below before every session that powers it. Streaming through the daemon has been
@@ -122,10 +126,10 @@ is where the camera's ADC resync fault (step 3) came from.
 1. **Check nothing holds the camera and everything is off.**
 
    ```bash
-   sight status sg_wfs                       # active
-   pgrep -a nuPixel                              # nothing
-   libby show sg.wfs.isconnected             # False
-   nuvu_outlet                                   # 5 Nuvu off, and every light outlet off
+   sight status sg_wfs            # active
+   pgrep -a nuPixel               # nothing
+   libby show sg.wfs.isconnected  # False
+   nuvu_outlet                    # 5 Nuvu off, and every light outlet off
    ```
 
 2. **Bench check, then power on.** The bench operator checks the lens cap is on (or the ND
@@ -133,7 +137,7 @@ is where the camera's ADC resync fault (step 3) came from.
    vents are clear, then says go.
 
    ```bash
-   nuvu_outlet on                                # 5 Nuvu ON; note the time
+   nuvu_outlet on  # 5 Nuvu ON; note the time
    sleep 15
    ```
 
@@ -141,11 +145,11 @@ is where the camera's ADC resync fault (step 3) came from.
 
    ```bash
    libby modify --timeout 60 sg.wfs.isconnected true
-   libby show sg.wfs.serialnumber            # SN06283454
-   libby show sg.wfs.targettemp              # 20 C, set by connect
-   libby show sg.wfs.emgain                  # 1
-   libby show sg.wfs.health                  # ok (unknown for the first 10 s)
-   libby show 'sg.wfs.%temp'                 # every temperature
+   libby show sg.wfs.serialnumber  # SN06283454
+   libby show sg.wfs.targettemp    # 20 C, set by connect
+   libby show sg.wfs.emgain        # 1
+   libby show sg.wfs.health        # ok (unknown for the first 10 s)
+   libby show 'sg.wfs.%temp'       # every temperature
    ```
 
    Stop (step 6) if the FPGA reads above 58 °C, the power supply above 42 °C, the heatsink
@@ -160,10 +164,10 @@ is where the camera's ADC resync fault (step 3) came from.
 
    ```bash
    libby modify sg.wfs.shutter close
-   libby modify sg.wfs.exposuretime 1        # ms
+   libby modify sg.wfs.exposuretime 1  # ms
    libby modify sg.wfs.isstreaming true
-   libby show sg.wfs.streamstatus            # ok: 128x134 uint16 ..., frames rising
-   libby show sg.wfs.framerate               # about 515 Hz at 1 ms, after a second or two
+   libby show sg.wfs.streamstatus  # ok: 128x134 uint16 ..., frames rising
+   libby show sg.wfs.framerate     # about 515 Hz at 1 ms, after a second or two
    ```
 
    In atlas (`atlas --profile sight_wfs`, connected to `nuvu_frame` as {doc}`atlas`
@@ -174,9 +178,9 @@ is where the camera's ADC resync fault (step 3) came from.
 5. **Change the exposure while streaming** and check each before the next.
 
    ```bash
-   libby modify sg.wfs.exposuretime 10       # about 100 Hz
-   libby modify sg.wfs.exposuretime 100      # about 10 Hz, median up about 60 ADU
-   libby modify sg.wfs.exposuretime 1        # back to about 515 Hz
+   libby modify sg.wfs.exposuretime 10   # about 100 Hz
+   libby modify sg.wfs.exposuretime 100  # about 10 Hz, median up about 60 ADU
+   libby modify sg.wfs.exposuretime 1    # back to about 515 Hz
    ```
 
    100 ms is the longest exposure run on the camera so far; stay at or below it.
@@ -191,7 +195,7 @@ is where the camera's ADC resync fault (step 3) came from.
    libby modify sg.wfs.isstreaming false
    libby modify sg.wfs.safe 1
    libby modify sg.wfs.isconnected false
-   nuvu_outlet off                               # 5 Nuvu off
+   nuvu_outlet off  # 5 Nuvu off
    ```
 
 If `health` turns to `tripped: ...`, the daemon has already made the camera safe: go to
@@ -306,9 +310,10 @@ hesperus:
 | Writer | `/opt/edttake/bin/hwacq-edttake`, started and stopped by the daemon; nothing else writes it |
 
 ```bash
-ls -l /milk/shm/                                 # nuvu_frame.im.shm while a stream exists
-df -h /milk/shm                                  # check the tmpfs is mounted
-libby show sg.wfs.streamstatus               # ok, idle, missing, incompatible or unavailable
+ls -l /milk/shm/  # nuvu_frame.im.shm while a stream exists
+df -h /milk/shm   # check the tmpfs is mounted
+# ok, idle, missing, incompatible or unavailable
+libby show sg.wfs.streamstatus
 ```
 
 - Watch the frames with atlas: `atlas --profile sight_wfs` (see {doc}`atlas`). A MILK
@@ -330,7 +335,7 @@ The camera daemon has no hand-off keyword. For NuPixel, CACAO or a bring-up scri
 
 ```bash
 libby modify sg.wfs.safe 1
-sight stop sg_wfs            # make it safe and close it; the unit also stops edttake
+sight stop sg_wfs  # make it safe and close it; the unit also stops edttake
 # Run the other program and let it exit
 sight start sg_wfs
 libby modify --timeout 60 sg.wfs.isconnected true
