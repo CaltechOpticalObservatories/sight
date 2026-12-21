@@ -41,6 +41,7 @@ operations/startup
 operations/wfs
 operations/atlas
 operations/dm
+operations/dm_keywords
 operations/power
 operations/index
 ```

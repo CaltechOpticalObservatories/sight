@@ -20,7 +20,7 @@ replaces the whole shape. `zernike`, `poke` and `pattern` add to the **bias**, w
 `inst` flat unless you change it.
 
 All commands below are `libby modify sg.dm.<keyword> <value>`; a trigger such as `zero`
-takes `1`.
+takes `1`. Every keyword, what it takes and how to use it, is on {doc}`dm_keywords`.
 
 ## Start of day
 
@@ -31,6 +31,10 @@ who                                   # agree with anyone else logged in
 sight status sg_dm                 # active, enabled
 libby show sg.dm.status            # zeroed: 0.0000,0.0000, ...
 ```
+
+`status` is one line: the state, then the lowest and highest actuator value (normalized:
+`0.2066,0.3757` is 51 V to 93 V), the largest neighbor step (refused above 0.15) and the
+last command. {doc}`dm_keywords` has the full key.
 
 | `status` starts with | Do this |
 |---|---|
@@ -140,8 +144,9 @@ libby modify sg.dm.routine '{"name": "flash_edge"}'   # edge actuators flash for
 libby modify sg.dm.routinestop 1                       # end a routine, back on the bias
 ```
 
-Patterns: `grid`, `rows`, `columns`, `crosshair`, `letter_f`, `edge`. Routines:
-`flash_edge` and `turbulence`. The formats are under [Command formats](#command-formats).
+Patterns: `grid`, `rows`, `columns`, `crosshair`, `letter_f`, `edge`; `grid`, `rows` and
+`columns` need `"parameters"`. Routines: `flash_edge` and `turbulence`; `turbulence` needs
+`"nolls"`. The formats and parameters are on {doc}`dm_keywords`.
 
 ### A shape from a file
 
@@ -172,7 +177,7 @@ denied" or "not found". Use `/var/lib/sight/dm/files/`, or any folder outside `/
   (`flat_inst.txt`, `flat_500.txt`) are stored transposed: loaded by path they put the
   flat on the mirror flipped across its diagonal. Load those flats by name instead.
 - To send values from a script rather than a file, use `command` (see
-  [Command formats](#command-formats)).
+  {doc}`dm_keywords`).
 
 ## End of day
 
@@ -290,17 +295,14 @@ stateDiagram-v2
 
 ### Command formats
 
-| Keyword | Value |
-|---|---|
-| `flat` | A name from `flats`: `libby modify sg.dm.flat mean400` |
-| `shape` | A name from `shapes`, or an absolute path to a `.npy` (648 values or 28 x 28) or `.txt` (648 values) |
-| `poke` | `actuator,amplitude` terms separated by `;`: `"309,0.1;310,-0.05"` |
-| `zernike` | `noll,amplitude` terms separated by `;`, each Zernike but piston scaled to a peak-to-valley of 1: `"4,0.02;2,0.01"` |
-| `pattern` | `'{"name": "letter_f", "amplitude": 0.1}'`. Names: `grid`, `rows`, `columns`, `crosshair`, `letter_f`, `edge`; extra arguments go in `"parameters"` |
-| `routine` | `'{"name": "flash_edge"}'` or `'{"name": "turbulence"}'`, with optional `"parameters"`: `amplitude`, `pause_s`, `iterations` for `flash_edge`; `nolls`, `amplitudes`, `rate_hz`, `duration_s`, `seed` for `turbulence` (`libby describe sg.dm.routine`). Runs in the background; `routinestatus` reports progress, `routinestop` ends it on the bias, and any other command stops it where it is |
-| `actuator` | One actuator, the rest unchanged: `'{"index": 309, "value": 0.4}'` |
-| `command` | Every actuator: `'{"values": [...648 values...], "note": "why"}'` or a 28 x 28 list |
-| `saveshape` | `'{"name": "aligned_dec16", "note": "why"}'`; saves what the mirror holds |
+{doc}`dm_keywords` lists every keyword with its value format, parameters and examples;
+`libby describe sg.dm.<keyword>` prints the same on the command line. Two that need more
+than a name:
+
+```bash
+libby modify sg.dm.pattern '{"name": "grid", "amplitude": 0.1, "parameters": {"row": 0, "column": 0, "spacing": 2}}'
+libby modify sg.dm.routine '{"name": "turbulence", "parameters": {"nolls": [2, 3, 4], "amplitudes": [0.1, 0.1, 0.03], "seed": 2}}'
+```
 
 Every routine and pattern is checked against the guard before anything moves.
 
@@ -314,16 +316,11 @@ libby modify --self-id align_script sg.dm.zernike "4,0.02"
 
 ### Readbacks
 
-| Keyword | Says |
-|---|---|
-| `status` | Mirror state, command range, largest neighbor step and last command, in one line |
-| `lastcommand`, `lastcommandtime` | What was last sent and when (UTC) |
-| `commandrange`, `volts` | Lowest and highest value on the mirror, normalized and in volts |
-| `neighborstep`, `atlimit` | Largest neighbor difference now; actuators at a soft limit |
-| `flats`, `defaultflat`, `shapes` | What can be loaded |
-| `serialnumber`, `configname`, `actuators`, `vlim`, `minimum`, `maximum`, `maxneighborstep`, `rampstep` | Fixed for the session, from the configs |
-| `cardstatus`, `fiberlink`, `highvoltage` | The PCIe card's registers, read with `bmc_ltest`, only while the daemon is disconnected. They do not reliably show whether the driver box is on |
-| `humidity`, `humidityinterlock` | No sensor fitted yet; they say so |
+`status` sums up the mirror in one line; `lastcommand`, `commandrange`, `volts`,
+`neighborstep` and `atlimit` give each part. BMC has no readback, so every report is what
+the daemon last sent, never a measurement. `cardstatus`, `fiberlink` and `highvoltage` read
+the PCIe card only while the daemon is disconnected, and do not show whether the driver box
+is on. The full list is on {doc}`dm_keywords`.
 
 ### Handing the mirror to the RTC
 
