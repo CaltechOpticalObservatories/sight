@@ -737,20 +737,20 @@ Real-time Ubuntu
 ----------------
 
 * `Real-time Ubuntu overview <https://ubuntu.com/real-time>`_
-* `Real-time Ubuntu documentation <https://documentation.ubuntu.com/real-time/latest/>`_
-* `How to enable Real-time Ubuntu <https://documentation.ubuntu.com/real-time/latest/how-to/enable-real-time-ubuntu/>`_
-* `Switch from real-time to generic kernel <https://documentation.ubuntu.com/real-time/latest/how-to/switch-from-realtime-to-generic-kernel/>`_
+* `Real-time Ubuntu documentation <https://ubuntu.com/real-time/docs/>`_
+* `How to enable Real-time Ubuntu <https://ubuntu.com/real-time/docs/how-to/enable-real-time-ubuntu/>`_
+* `Switch from real-time to generic kernel <https://ubuntu.com/real-time/docs/how-to/switch-from-realtime-to-generic-kernel/>`_
 
 Tuning
 ------
 
-* `Configure CPUs for real-time processing <https://documentation.ubuntu.com/real-time/latest/how-to/cpu-boot-configs/>`_
-* `Tune IRQ affinity <https://documentation.ubuntu.com/real-time/latest/how-to/tune-irq-affinity/>`_
-* `Kernel boot parameters reference <https://documentation.ubuntu.com/real-time/latest/reference/kernel-boot-parameters/>`_
-* `Modify kernel boot parameters <https://documentation.ubuntu.com/real-time/latest/how-to/modify-kernel-boot-parameters/>`_
+* `Configure CPUs for real-time processing <https://ubuntu.com/real-time/docs/how-to/cpu-boot-configs/>`_
+* `Tune IRQ affinity <https://ubuntu.com/real-time/docs/how-to/tune-irq-affinity/>`_
+* `Kernel boot parameters reference <https://ubuntu.com/real-time/docs/reference/kernel-boot-parameters/>`_
+* `Modify kernel boot parameters <https://ubuntu.com/real-time/docs/how-to/modify-kernel-boot-parameters/>`_
 
 Measurement
 -----------
 
-* `Measure maximum latency <https://documentation.ubuntu.com/real-time/latest/how-to/measure-maximum-latency/>`_
-* `Tools for measuring real-time metrics <https://documentation.ubuntu.com/real-time/latest/reference/real-time-metrics-tools/>`_
+* `Measure maximum latency <https://ubuntu.com/real-time/docs/how-to/measure-maximum-latency/>`_
+* `Tools for measuring real-time metrics <https://ubuntu.com/real-time/docs/reference/real-time-metrics-tools/>`_
