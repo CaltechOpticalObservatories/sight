@@ -95,6 +95,9 @@ libby waitfor --timeout 600 '$sg.wfs.ccdtemp <= -20'  # block until true
 - On `waitfor`, `--timeout` is the total time to wait. Without it, `waitfor` waits
   forever. It exits with status 4 if the time runs out, so scripts can test it.
 - `--json` prints machine-readable output; `libby <verb> --help` lists every option.
+- `waitfor` compares one keyword with one value, so wait on single values such as
+  `sg.dm.mirrorstate`. Reports such as `sg.dm.status` are JSON objects: read a field with
+  `libby show --json sg.dm.status`, where the object is under `value`.
 
 ## The `sight` command
 
@@ -135,8 +138,8 @@ Leave the daemons running. Stopping one is for when another program needs the de
 
 ## When something goes wrong
 
-1. **Make the device safe:** `libby modify <group>.<peer>.safe 1`. For the camera with
-   light on the detector, block the light first.
+1. **Make the device safe:** `libby modify sg.wfs.safe 1` for the camera (with light on
+   the detector, block the light first), `libby modify sg.dm.zero 1` for the mirror.
 2. **Read the refusal and the log:** `sight logs <instance>` or
    `sight status -v <instance>`.
 3. **The daemon does not answer** (`libby` times out): `sight status <instance>`, then
@@ -193,17 +196,19 @@ keyword's description rather than its name. There are four kinds:
 |---|---|---|
 | Value you read | `libby show sg.wfs.ccdtemp` | Read only |
 | Setting | `libby modify sg.wfs.exposuretime 10` | Write a new value; read it back with `show` |
-| Trigger | `libby modify sg.dm.safe 1` | Writing any value runs the action. `1` is the convention |
-| Structured | `libby modify sg.dm.saveshape '{"name": "aligned"}'` | A JSON object in single quotes |
+| Trigger | `libby modify sg.dm.zero 1` | Writing any value runs the action. `1` is the convention |
+| Structured | `libby modify sg.dm.saveshape '{"name": "aligned"}'` | A JSON object, written in single quotes. Reports such as `sg.dm.status` read back as one |
 
 **Every daemon has the same basics:**
 
 | Keyword | Does |
 |---|---|
 | `isconnected` | Reads whether the daemon holds the device. Write `true` to connect, `false` to make the device safe and let go of it |
-| `status` | One line saying what state the device is in |
-| `safe` | Puts the device in its safe state and stays connected (not on the power switch) |
+| `status` | What state the device is in |
 | `shutdown` | Makes the device safe, lets go of it and stops the daemon |
+
+To make a device safe and stay connected: `sg.wfs.safe 1` for the camera, `sg.dm.zero 1`
+for the mirror (every actuator at 0 V is its safe state). The power switch has neither.
 
 **Refusals are normal.** The daemons enforce the safety rules. When a write is refused,
 `libby` prints the reason and the device is left as it was. Read the reason before you

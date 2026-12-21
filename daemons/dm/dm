@@ -16,8 +16,9 @@ before that skips the ramp to zero.
 
 Commands are absolute and normalized: 0 is 0 V and 1 is the profile's vlim. Every command
 is clipped to the soft limits, refused if neighboring actuators would differ by more than
-maxneighborstep, and sent as a ramp of steps no larger than rampstep. zero, safe,
-disconnect and service stop all ramp to zero; the SDK zeroes the mirror again as it closes.
+the guard's neighbor step, and sent as a ramp of steps no larger than the ramp step (both in
+settings). zero, disconnect and service stop all ramp to zero; the SDK zeroes the mirror
+again as it closes.
 Each command is logged and appended to a daily history file.
 
 shape ramps to a shape by name, from the driver's versioned shapes folder or the daemon's
@@ -35,18 +36,24 @@ routine checks every step of flash_edge (amplitude, pause_s, iterations) or turb
 and ends back on the bias. Any other command stops it where it is; routinestop ramps back
 to the bias.
 
-cardstatus, fiberlink and highvoltage run bmc_ltest -i, which only reads registers, and are
-refused while connected or released unless card.status_while_connected is true.
+cardstatus runs bmc_ltest -i, which only reads registers, and is refused while connected
+or released unless card.status_while_connected is true.
 
 release hands the mirror to the RTC's fast control the way handoff.route says: close ramps
 to zero and closes the card (close_dm zeroes it too); shared (both processes hold card 1)
 and close_no_zero (a patched SDK) are placeholders until hardware and the fast control
-exist, and undecided refuses. While released, every command, readback, safe and
-isconnected true is refused, stopping the daemon leaves the mirror alone, and a restart
+exist, and undecided refuses. While released, every command, readback and isconnected
+true is refused, stopping the daemon leaves the mirror alone, and a restart
 stays released. takeover opens the card again, reading only, as connecting does.
 
 Keyword names are lowercase letters only; states start with 'is', and units are in each
 keyword's metadata rather than its name.
+
+Keywords stay scriptable. A state a script waits on (mirrorstate, held, flat, routinestatus)
+is a scalar, as libby waitfor, keygrabber and keyheader read only scalars. A report of
+several values (status, settings, cardstatus) is a dict whose declared fields are always
+present, null where they do not apply, so libby show --json and the Python client can index
+it without parsing text.
 
 Usage:
     daemons/dm/dm -c config/sg/sg_dm.yaml
@@ -115,7 +122,9 @@ MAX_NEIGHBOR_STEP: Final = 0.15
 RAMP_STEP: Final = 0.05
 RAMP_DWELL_S: Final = 0.01
 VALUE_SEPARATOR: Final = ","
-NO_SENSOR: Final = "not enforced: no sensor"
+# Decimal places in the status report: normalized values, then volts
+VALUE_DIGITS: Final = 4
+VOLT_DIGITS: Final = 1
 GIT_TIMEOUT_S: Final = 5.0
 UNKNOWN_COMMIT: Final = "unknown"
 # In the state folder while the mirror is released, so a restart does not take it back
@@ -125,6 +134,8 @@ RELEASED: Final = "released"
 RELEASED_ERROR: Final = "the mirror is released to the fast control; takeover first"
 UNCONFIRMED: Final = "unconfirmed"
 HELD: Final = ("saved", "zero")
+# What held reads after a clean connect, and while disconnected
+NOTHING_HELD: Final = "none"
 UNCONFIRMED_ERROR: Final = ("the last session did not close cleanly; write held saved if the "
                             "box kept its shape or zero if it was power-cycled")
 
@@ -168,9 +179,9 @@ def _path(value: Any, where: str) -> Path:
     return path if path.is_absolute() else REPO_DIR / path
 
 
-def _pair(values: FloatArray, scale: float = 1.0) -> str:
+def _pair(values: FloatArray) -> str:
     """Return the smallest and largest value as 'min,max'."""
-    return VALUE_SEPARATOR.join(f"{value * scale:.4f}" for value in (values.min(), values.max()))
+    return VALUE_SEPARATOR.join(f"{value:.4f}" for value in (values.min(), values.max()))
 
 
 def _commit(folder: Path) -> str:
@@ -199,10 +210,6 @@ def _route(value: Any) -> HandoffRoute:
     except ValueError as error:
         raise ValueError(f"handoff.route must be one of {', '.join(HandoffRoute)}, "
                          f"got {value!r}") from error
-
-
-def _no_humidity_sensor() -> float:
-    raise RuntimeError(f"no humidity sensor is fitted; the interlock is {NO_SENSOR}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -244,8 +251,8 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         # Serializes commands, ramps and connection changes; the last write wins
         self._lock = threading.RLock()
         self._last = LastCommand()
-        # Set by a connect after an unclean stop, until held says what the box holds
-        self._unconfirmed = False
+        # UNCONFIRMED after an unclean stop until held says what the box holds, then that
+        self._held = NOTHING_HELD
 
     @property
     def dm(self) -> BmcDmController:
@@ -271,6 +278,10 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
     def routines(self) -> RoutineRunner:
         """The background routine runner."""
         return _started(self._routines, "routine runner")
+
+    @property
+    def _unconfirmed(self) -> bool:
+        return self._held == UNCONFIRMED
 
     @property
     def released(self) -> bool:
@@ -308,16 +319,9 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         self._route = _route(self.get_config("handoff.route", str(HandoffRoute.UNDECIDED)))
         self._state = state_dir
         self._register_daemon_keywords()
-        self._register_identity_keywords()
-        self._register_limit_keywords()
-        self._register_flat_keywords()
-        self._register_command_keywords()
         self._register_shape_keywords()
         self._register_pattern_keywords()
         self._register_routine_keywords()
-        self._register_card_keywords()
-        self._register_report_keywords()
-        self._register_interlock_keywords()
         self._register_handoff_keywords()
         self._log_refusals()
         if self.released:
@@ -362,50 +366,29 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         add = functools.partial(register, self.keyword_registry)
         add("isconnected", setter=self._set_connected, getter=self._connected)
         add("status", getter=self._status)
-        add("held", getter=lambda: UNCONFIRMED if self._unconfirmed else "confirmed",
-            setter=self._confirm_held,
+        add("mirrorstate", getter=self._mirror_state)
+        add("held", getter=lambda: self._held, setter=self._confirm_held,
             validator=lambda value: None if value in HELD else
             f"held must be one of {', '.join(HELD)}")
-        add("safe", action=self._zero)
-        add("shutdown", action=self._shutdown)
-
-    def _register_identity_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
-        add("serialnumber", getter=lambda: self.dm.config.serial_number or "")
-        add("configname", getter=lambda: self.dm.config.name)
-        add("actuators", getter=lambda: self.dm.actuator_map.num_actuators)
-        add("vlim", getter=self._vlim)
-
-    def _register_limit_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
-        add("minimum", getter=lambda: self.dm.config.soft_limits[0])
-        add("maximum", getter=lambda: self.dm.config.soft_limits[1])
-        add("maxneighborstep", getter=lambda: self.limits.max_neighbor_step)
-        add("rampstep", getter=lambda: self.limits.ramp_step)
-
-    def _register_flat_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
-        add("flats", getter=lambda: LIST_SEPARATOR.join(sorted(self.dm.config.flats)))
-        add("defaultflat", getter=lambda: self.dm.config.default_flat or "")
-        add("flatten", action=self._flatten)
-        add("flat", getter=lambda: self._last.flat, setter=self._apply_flat,
-            validator=self._check_flat)
-
-    def _register_command_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
         add("zero", action=self._zero)
-        add("restore", action=self._restore)
+        add("shutdown", action=self._shutdown)
+        add("serialnumber", getter=lambda: self.dm.config.serial_number or "")
+        add("settings", getter=self._settings)
+        add("cardstatus", getter=lambda: self._read_card().report())
 
     def _register_shape_keywords(self) -> None:
         add = functools.partial(register, self.keyword_registry)
         shape_files = _started(self._state, "state folder") / SHAPE_FILES_FOLDER
+        add("flats", getter=lambda: LIST_SEPARATOR.join(sorted(self.dm.config.flats)))
+        add("flat", getter=lambda: self._last.flat, setter=self._apply_flat,
+            validator=self._check_flat)
         add("shapes", getter=lambda: LIST_SEPARATOR.join(self.shapes.names()))
         add("shape", getter=lambda: self._last.shape, setter=self._apply_shape,
             substitutions={SHAPE_FILES: str(shape_files)})
+        add("saveshape", setter=self._save_shape)
+        add("restore", action=self._restore)
         add("command", getter=lambda: {"values": self._mirror_vector().tolist()},
             setter=self._apply_command)
-        add("actuator", setter=self._apply_actuator)
-        add("saveshape", setter=self._save_shape)
 
     def _register_pattern_keywords(self) -> None:
         add = functools.partial(register, self.keyword_registry)
@@ -422,33 +405,10 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
             action=lambda: self._stop_routine("routinestop", return_to_bias=True))
         add("routinestatus", getter=lambda: self.routines.status)
 
-    def _register_card_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
-        add("cardstatus", getter=lambda: self._read_card().summary())
-        add("fiberlink", getter=self._fiber_link)
-        add("highvoltage", getter=lambda: self._read_card().flag("hv", "hv_on"))
-
-    def _register_report_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
-        add("mirrorstate", getter=self._mirror_state)
-        add("lastcommand", getter=self._last_command)
-        add("lastcommandtime", getter=self._last_command_time)
-        add("commandrange", getter=lambda: _pair(self._mirror_vector()))
-        add("atlimit", getter=self._at_limit)
-        add("neighborstep",
-            getter=lambda: max_neighbor_step(self.dm.actuator_map, self._mirror_vector()))
-        add("volts", getter=lambda: _pair(self._mirror_vector(), self._vlim()))
-
-    def _register_interlock_keywords(self) -> None:
-        add = functools.partial(register, self.keyword_registry)
-        add("humidity", getter=_no_humidity_sensor)
-        add("humidityinterlock", getter=lambda: NO_SENSOR)
-
     def _register_handoff_keywords(self) -> None:
         add = functools.partial(register, self.keyword_registry)
         add("release", action=self._release)
         add("takeover", action=self._takeover)
-        add("handoffroute", getter=lambda: str(self._route))
 
     def _log_refusals(self) -> None:
         """Log each refused write with its reason; libby only returns it to the client."""
@@ -478,35 +438,55 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         held = self._mirror_vector()
         return str(MirrorState.HOLDING if np.any(held) else MirrorState.ZEROED)
 
-    def _status(self) -> str:
-        if self.released:
-            return f"{RELEASED}: the fast control has the mirror until takeover"
-        if not self._connected():
-            return f"{MirrorState.OFF}: not connected"
-        if self._unconfirmed:
-            return f"{UNCONFIRMED}: {UNCONFIRMED_ERROR}"
-        vector = self._mirror_vector()
-        step = max_neighbor_step(self.dm.actuator_map, vector)
-        state = self._mirror_state()
-        last = self._last.summary() or "none since connect"
-        return (f"{state}: {_pair(vector)}, largest neighbor step {step:.3f}, "
-                f"last command {last}")
+    def _status(self) -> dict[str, Any]:
+        """Return the status fields; the shape fields are None while the mirror cannot be
+        read (off, unconfirmed or released)."""
+        sent_at = self.dm.status_report().last_command_at
+        sent = "" if sent_at is None else sent_at.isoformat(timespec="milliseconds")
+        report: dict[str, Any] = {
+            "state": self._mirror_state(),
+            **dict.fromkeys(("min", "max", "minvolts", "maxvolts", "neighborstep", "atlimit")),
+            "lastcommand": self._last.description,
+            "lastcommandtime": sent,
+            "clipped": self._last.clipped,
+        }
+        if report["state"] in (MirrorState.HOLDING, MirrorState.ZEROED):
+            report.update(self._shape_report(self._mirror_vector()))
+        return report
+
+    def _shape_report(self, vector: FloatArray) -> dict[str, float | int]:
+        low, high = float(vector.min()), float(vector.max())
+        vlim = self._vlim()
+        # 0 V is where the mirror rests, so only a nonzero limit counts as one reached
+        edges = [limit for limit in self.dm.config.soft_limits if limit]
+        return {
+            "min": round(low, VALUE_DIGITS),
+            "max": round(high, VALUE_DIGITS),
+            "minvolts": round(low * vlim, VOLT_DIGITS),
+            "maxvolts": round(high * vlim, VOLT_DIGITS),
+            "neighborstep": round(max_neighbor_step(self.dm.actuator_map, vector), VALUE_DIGITS),
+            "atlimit": int(np.count_nonzero(np.isin(vector, edges))),
+        }
+
+    def _settings(self) -> dict[str, Any]:
+        config = self.dm.config
+        return {
+            "name": config.name,
+            "serialnumber": config.serial_number or "",
+            "actuators": self.dm.actuator_map.num_actuators,
+            "vlim": self._vlim(),
+            "minimum": config.soft_limits[0],
+            "maximum": config.soft_limits[1],
+            "maxneighborstep": self.limits.max_neighbor_step,
+            "rampstep": self.limits.ramp_step,
+            "defaultflat": config.default_flat or "",
+        }
 
     def _vlim(self) -> float:
         profile = self.dm.config.profile
         if profile is None:
             raise RuntimeError("the driver config has no BMC profile")
         return profile.number("vlim")
-
-    def _at_limit(self) -> int:
-        return int(np.count_nonzero(np.isin(self._mirror_vector(), self.dm.config.soft_limits)))
-
-    def _last_command(self) -> str:
-        return self._last.summary()
-
-    def _last_command_time(self) -> str:
-        sent_at = self.dm.status_report().last_command_at
-        return "" if sent_at is None else sent_at.isoformat(timespec="milliseconds")
 
     def _mirror_vector(self) -> FloatArray:
         """Return what the mirror holds: the last command, after connect the saved one.
@@ -530,7 +510,7 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
                 # Sent without a ramp: the box is at zero already, so nothing moves
                 self.dm.set_vector(np.zeros(self.dm.actuator_map.num_actuators))
                 self._last = LastCommand("held zero")
-            self._unconfirmed = False
+            self._held = value
             self._history(f"held {value}", "", self._as_held(self.dm.get_vector()))
         self.logger.info("Held confirmed: %s", value)
 
@@ -545,12 +525,6 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
     def _apply_flat(self, name: str) -> None:
         flat = self.dm.actuator_map.to_vector(self.dm.config.flats[name])
         self._command(flat, LastCommand(f"flat {name}", flat=name))
-
-    def _flatten(self) -> None:
-        name = self.dm.config.default_flat
-        if name is None:
-            raise RuntimeError("the driver config has no default flat")
-        self._apply_flat(name)
 
     def _apply_shape(self, value: str) -> None:
         if "/" in value or Path(value).suffix in SHAPE_SUFFIXES:
@@ -575,18 +549,6 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
             raise ValueError(f"values must be {actuator_map.num_actuators} or "
                              f"{actuator_map.shape}, got shape {values.shape}")
         self._command(values, LastCommand("command"), note=value.get("note", ""))
-
-    def _apply_actuator(self, value: Mapping[str, Any]) -> None:
-        index, amount = value["index"], value["value"]
-        count = self.dm.actuator_map.num_actuators
-        if not 0 <= index < count:
-            raise ValueError(f"actuator {index} is not 0 to {count - 1}")
-        label = LastCommand(f"actuator {index} to {amount:.4f}")
-        self._stop_routine(label.description)
-        with self._lock:
-            target = self._mirror_vector().copy()
-            target[index] = amount
-            self._send(target, label)
 
     def _check_bias(self, name: str) -> str | None:
         if name == ZERO_BIAS or name in self.dm.config.flats:
@@ -735,10 +697,6 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
                                    "(card.status_while_connected)")
             return _started(self._read_status, "card reader")()
 
-    def _fiber_link(self) -> bool:
-        status = self._read_card()
-        return status.flag("fiber", "channel_up") and status.flag("fiber", "lane_up")
-
     def _command(self, target: FloatArray, label: LastCommand, note: str = "") -> None:
         """Stop any routine, then send a command (see _send); the last write wins."""
         self._stop_routine(label.description)
@@ -823,7 +781,7 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
             held = self.dm.get_vector()
             # A clean stop saves zero, so a saved shape means the last session crashed; the box
             # holds that shape, or zero if it was power-cycled since
-            self._unconfirmed = bool(np.any(held))
+            self._held = UNCONFIRMED if np.any(held) else NOTHING_HELD
             if self._unconfirmed:
                 self.logger.warning("%s; it held %s (the driver says zeroed, as it cannot tell "
                                     "a crash from a clean close)", UNCONFIRMED_ERROR, _pair(held))
@@ -859,7 +817,7 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
             except DMError as error:
                 failures.append(f"could not close the mirror: {error}")
             if not self._connected():
-                self._unconfirmed = False
+                self._held = NOTHING_HELD
                 if release:
                     self._mark_released()
         for failure in failures:

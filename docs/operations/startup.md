@@ -55,9 +55,10 @@ flowchart LR
 4. **Check the daemons run and the broker answers.**
 
    ```bash
-   sight status             # sg_wfs and sg_dm: active
-   libby list sg.wfs.%      # the broker and the camera daemon answer
-   libby show sg.dm.status  # zeroed: the mirror daemon holds the mirror at 0 V
+   sight status         # sg_wfs and sg_dm: active
+   libby list sg.wfs.%  # the broker and the camera daemon answer
+   # zeroed: the mirror daemon holds the mirror at 0 V
+   libby show sg.dm.mirrorstate
    ```
 
    If `sg_wfs` is `inactive`, start it and check it answers (with the camera off it
@@ -73,10 +74,10 @@ flowchart LR
 
    ```bash
    sight start sg_dm
-   libby show sg.dm.status  # zeroed
+   libby show sg.dm.mirrorstate  # zeroed
    ```
 
-   If the mirror's `status` reads anything but `zeroed`, follow
+   If `mirrorstate` reads anything but `zeroed`, follow
    [Check the daemon](dm.md#check-the-daemon) before anyone works on the mirror.
 
 5. **Note the deployed version** for your log, so results can be matched to the code:

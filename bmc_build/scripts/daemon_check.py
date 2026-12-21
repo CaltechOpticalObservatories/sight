@@ -1,8 +1,9 @@
 """Check the sg.dm daemon on hardware: predict each command, send it, compare
 
-Predictions use the daemon's own shape and guard code and read the guard, ramp, soft limits
-and bias from its keywords, so a pass shows a command went through the daemon, the guard and
-the history intact. Whether the mirror moved needs the camera.
+Predictions use the daemon's own shape and guard code and read the guard, ramp and soft
+limits from its settings keyword and the bias from bias, so a pass shows a command went
+through the daemon, the guard and the history intact. Whether the mirror moved needs the
+camera.
 
 usage: daemon_check.py -c DAEMON_YAML <check> ...
   send KEYWORD [VALUE]   predict, send, then compare the readback and history (or a refusal)
@@ -87,12 +88,13 @@ class Daemon:
 
     def limits(self) -> tuple[MotionLimits, tuple[float, float]]:
         """Return the guard and ramp limits and the soft limits the daemon enforces."""
+        settings = self.get("settings")
         guard = MotionLimits(
-            max_neighbor_step=self.get("maxneighborstep"),
-            ramp_step=self.get("rampstep"),
+            max_neighbor_step=settings["maxneighborstep"],
+            ramp_step=settings["rampstep"],
             dwell_s=0.0,
         )
-        return guard, (self.get("minimum"), self.get("maximum"))
+        return guard, (settings["minimum"], settings["maximum"])
 
     def history(self) -> list[dict[str, Any]]:
         """Return today's history file, one record per line."""
@@ -144,17 +146,12 @@ def parse_value(text: str | None) -> Any:
     return json.loads(text) if text[:1] in "{[" else text
 
 
-def target(daemon: Daemon, keyword: str, value: Any, before: FloatArray | None) -> FloatArray:
+def target(daemon: Daemon, keyword: str, value: Any) -> FloatArray:
     """Return the 648 values the daemon should send for keyword and value."""
     amap, flats = daemon.config.actuator_map, daemon.config.flats
 
     def on_bias(surface: Callable[[], FloatArray]) -> Callable[[], FloatArray]:
         return lambda: daemon.vector(daemon.bias_surface(daemon.get("bias")) + surface())
-
-    def actuator() -> FloatArray:
-        values = np.zeros(amap.num_actuators) if before is None else before.copy()
-        values[value["index"]] = value["value"]
-        return values
 
     def shape() -> FloatArray:
         if value.startswith("/"):
@@ -162,17 +159,14 @@ def target(daemon: Daemon, keyword: str, value: Any, before: FloatArray | None) 
         return daemon.vector(daemon.shapes().read(value))
 
     def flat() -> FloatArray:
-        return daemon.vector(flats[str(daemon.config.default_flat if value is True else value)])
+        return daemon.vector(flats[str(value)])
 
     targets: dict[str, Callable[[], FloatArray]] = {
         "zero": lambda: np.zeros(amap.num_actuators),
-        "safe": lambda: np.zeros(amap.num_actuators),
-        "flatten": flat,
         "flat": flat,
         "restore": lambda: np.load(daemon.state / "restore_point.npy"),
         "shape": shape,
         "command": lambda: np.asarray(value["values"], dtype=np.float64).reshape(-1),
-        "actuator": actuator,
         "poke": on_bias(lambda: poke_surface(amap, value)),
         "zernike": on_bias(lambda: zernike_surface(amap, value)),
         "pattern": on_bias(
@@ -189,7 +183,7 @@ def target(daemon: Daemon, keyword: str, value: Any, before: FloatArray | None) 
 def predict(daemon: Daemon, keyword: str, value: Any, before: FloatArray | None) -> Prediction:
     """Clip the target to the soft limits and judge it as the guard and ramp will."""
     guard, soft = daemon.limits()
-    values = np.clip(target(daemon, keyword, value, before), *soft)
+    values = np.clip(target(daemon, keyword, value), *soft)
     step = max_neighbor_step(daemon.config.actuator_map, values)
     start = np.zeros_like(values) if before is None else before
     change = float(np.abs(values - start).max())
@@ -303,7 +297,7 @@ def state(daemon: Daemon) -> bool:
 
     history = daemon.history()
     last = history[-1]["description"] if history else None
-    print(f"mirrorstate {daemon.get('mirrorstate')}; status {daemon.get('status')}")
+    print(f"status {json.dumps(daemon.get('status'))}")
     print(
         f"restore point {name(daemon.state / 'restore_point.npy')}; saved command "
         f"{name(daemon.state / 'last_command.npy')}; history {len(history)} lines, last {last!r}"

@@ -13,9 +13,12 @@ def test_parse_decodes_the_status_bits() -> None:
     assert status.flag("fiber", "channel_up") and status.flag("fiber", "lane_up")
     assert not status.flag("fiber", "loss_of_light")
     assert status.flag("hv", "hv_on") and status.flag("hv", "error_since_power_on")
-    assert status.summary() == (
-        "ok: hardware v2000_6.0, fiber 0x00000018 (channel_up, lane_up), hv 0x0000000F "
-        "(hv_on, data_dropped, dacs_busy, error_since_power_on), kilo 0x00000000 (clear)")
+    assert status.report() == {
+        "ok": True, "problems": [], "hardware": "v2000_6.0",
+        "fiber": {"value": "0x00000018", "set": ["channel_up", "lane_up"]},
+        "hv": {"value": "0x0000000F",
+               "set": ["hv_on", "data_dropped", "dacs_busy", "error_since_power_on"]},
+        "kilo": {"value": "0x00000000", "set": []}}
 
 
 @pytest.mark.parametrize(("text", "problem"), [
@@ -28,7 +31,8 @@ def test_bad_readings_are_problems(text: str, problem: str) -> None:
     """Errors, a foreign card, extra boards and missing lines are reported."""
     status = dm_card.parse(text)
     assert any(problem in line for line in status.problems), status.problems
-    assert status.summary().startswith("problems: ")
+    report = status.report()
+    assert not report["ok"] and report["problems"] == list(status.problems)
 
 
 def test_missing_register_cannot_be_read() -> None:
