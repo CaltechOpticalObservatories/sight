@@ -8,6 +8,10 @@ control are treated as separate domains with a defined interface between them,
 and the real-time loop is built on CACAO and ImageStreamIO. These pages apply
 that design to SIGHT's actual hardware and requirements.
 
+```{tip}
+Running the camera or the mirror? Start at {doc}`operations/home`.
+```
+
 
 ## Source documents
 
@@ -17,6 +21,23 @@ These pages were assembled from three project documents:
 - the SIGHT electronics and cooling parts list, including its cable list and
   cable pinouts,
 - the AO control system budget draft, including its communications diagram.
+
+```{toctree}
+:maxdepth: 2
+:caption: Operations
+
+operations/home
+operations/quickstart
+operations/startup
+operations/wfs
+operations/wfs_commands
+operations/atlas
+operations/dm
+operations/dm_commands
+operations/dm_keywords
+operations/power
+operations/index
+```
 
 ```{toctree}
 :maxdepth: 2
@@ -30,20 +51,6 @@ ao-stack/index
 drivers/index
 rtc/index
 contributing
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: Operations
-
-operations/quickstart
-operations/startup
-operations/wfs
-operations/atlas
-operations/dm
-operations/dm_keywords
-operations/power
-operations/index
 ```
 
 ```{toctree}

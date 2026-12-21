@@ -71,6 +71,7 @@ html_theme_options = {
     "accent_color": "indigo",
     "color_mode": "auto",
     "nav_links": [
+        {"title": "Operations", "url": "operations/home"},
         {"title": "Overview", "url": "overview/index"},
         {"title": "AO Software Stack", "url": "ao-stack/index"},
         {"title": "RTC Design", "url": "rtc/index"},

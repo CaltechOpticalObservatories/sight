@@ -72,8 +72,8 @@ write to `held`.
 | `flat` | read, write | a name from `flats` | Write a name to ramp to that flat. Reads the flat last loaded, and is empty after any other command |
 
 ```bash
-libby modify sg.dm.flatten 1            # the instrument flat
-libby modify sg.dm.flat mean400         # another flat by name
+libby modify sg.dm.flatten 1     # the instrument flat
+libby modify sg.dm.flat mean400  # another flat by name
 ```
 
 `bmc_basic` (BMC's factory flat) is always refused by the guard: its neighbor step is 0.241.
@@ -103,14 +103,15 @@ trefoil, 11 spherical.
 | `columns` | `indices`, required: one column number or a list | Whole columns |
 
 ```bash
-libby modify sg.dm.zernike 2,0.3                                  # tip
-libby modify sg.dm.zernike "2,0.2;3,-0.2;4,-0.15"                 # tip, tilt and focus at once
-libby modify sg.dm.bias zero                                      # room for larger patterns
+libby modify sg.dm.zernike 2,0.3  # tip
+# tip, tilt and focus at once
+libby modify sg.dm.zernike "2,0.2;3,-0.2;4,-0.15"
+libby modify sg.dm.bias zero      # room for larger patterns
 libby modify sg.dm.poke "309,0.1;310,-0.05"
 libby modify sg.dm.pattern '{"name": "letter_f", "amplitude": 0.1}'
 libby modify sg.dm.pattern '{"name": "grid", "amplitude": 0.1, "parameters": {"row": 0, "column": 0, "spacing": 2}}'
 libby modify sg.dm.pattern '{"name": "rows", "amplitude": 0.1, "parameters": {"indices": [10, 17]}}'
-libby modify sg.dm.bias inst                                      # back to the flat
+libby modify sg.dm.bias inst      # back to the flat
 ```
 
 On `inst` the flat already uses 0.136 of the 0.15 neighbor step: tip and tilt pass up to
@@ -134,7 +135,7 @@ libby modify sg.dm.actuator '{"index": 309, "value": 0.4}'
 libby modify sg.dm.saveshape '{"name": "aligned_dec18", "note": "focus tweak for the WFS"}'
 libby modify sg.dm.shape aligned_dec18
 libby modify sg.dm.shape /var/lib/sight/dm/files/my_shape.npy
-libby modify sg.dm.restore 1            # after an unplanned restart
+libby modify sg.dm.restore 1  # after an unplanned restart
 ```
 
 Shape files: `.npy` with 648 values or a 28 x 28 surface, or `.txt` with 648 values. Put

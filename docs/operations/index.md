@@ -1,4 +1,4 @@
-# Running the SIGHT Daemons
+# Running the SIGHT Daemons (Admins)
 
 Every SIGHT device daemon runs as a systemd service on the host that owns the
 device. One command, `sight`, deploys, starts, stops and inspects them, and
@@ -122,13 +122,13 @@ None of these need `sudo` once you are in `sight-ops`. `sight --help` lists
 every subcommand, and each takes `--help`.
 
 ```bash
-sight status                     # every deployed daemon: running? at boot? since when?
-sight status -v sg_power     # in detail: files, PID, exit code, last log lines
-sight start sg                   # every deployed sg_* daemon
+sight status            # every deployed daemon: running? at boot? since when?
+sight status -v sg_power  # in detail: files, PID, exit code, last log lines
+sight start sg          # every deployed sg_* daemon
 sight stop sg_power
-sight restart sg_power       # e.g. after editing /etc/sight/sg_power.yaml
-sight logs sg_power -f       # follow its log
-sight doctor                     # what is wrong with this host or account, and the fix
+sight restart sg_power  # e.g. after editing /etc/sight/sg_power.yaml
+sight logs sg_power -f  # follow its log
+sight doctor            # what is wrong with this host or account, and the fix
 ```
 
 `start` and `enable` are different. `start` runs a daemon now. `enable` makes

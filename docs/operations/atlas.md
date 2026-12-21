@@ -35,15 +35,15 @@ light and says *go* before every powered step; you run the commands on hesperus.
 
    ```bash
    ssh -X hespy@sight.caltech.edu
-   echo $DISPLAY                   # set, e.g. localhost:10.0
-   atlas --list-profiles           # sight_wfs is listed
+   echo $DISPLAY          # set, e.g. localhost:10.0
+   atlas --list-profiles  # sight_wfs is listed
    ```
 
 2. **Check the camera daemon runs**, and start it if it does not.
 
    ```bash
    sight status sg_wfs
-   sight start sg_wfs          # only if it was not running
+   sight start sg_wfs  # only if it was not running
    libby show sg.wfs.streamstatus
    ```
 
@@ -65,9 +65,9 @@ light and says *go* before every powered step; you run the commands on hesperus.
    ```bash
    libby modify --timeout 60 sg.wfs.isconnected true
    libby modify sg.wfs.shutter close
-   libby modify sg.wfs.exposuretime 10          # ms
+   libby modify sg.wfs.exposuretime 10  # ms
    libby modify sg.wfs.isstreaming true
-   libby show sg.wfs.streamstatus               # ok: 128x134 uint16, frames rising
+   libby show sg.wfs.streamstatus       # ok: 128x134 uint16, frames rising
    ```
 
    The image in atlas now updates, and the statistics panel shows the frame's mean,
@@ -132,8 +132,9 @@ atlas needs no step of its own: `install.sh` (see {doc}`index`) installs it with
 of sight. To bring a host that was set up before atlas came in up to date:
 
 ```bash
-sudo /opt/sight/app/systemd/install.sh --checkout main   # also checks out the atlas submodule
-atlas --list-profiles                                     # as hespy: sight_wfs is listed
+# also checks out the atlas submodule
+sudo /opt/sight/app/systemd/install.sh --checkout main
+atlas --list-profiles  # as hespy: sight_wfs is listed
 ```
 
 Without `--checkout`, run `sudo git -C /opt/sight/app submodule update --init` first;

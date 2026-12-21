@@ -24,3 +24,11 @@ pre.mermaid > svg,
 .dark pre.mermaid > svg {
   filter: none !important;
 }
+
+/* Give command blocks room beside the page contents: a narrower contents column and a
+   smaller code font fit a command and its comment (78 characters) at 1280 px. */
+@media (min-width: 1280px) {
+  .sy-main { width: calc(100% - 32rem); }
+  .sy-rside { width: 14rem; }
+}
+.highlight > pre { font-size: 0.85rem; }

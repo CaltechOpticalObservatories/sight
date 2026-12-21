@@ -22,14 +22,18 @@ replaces the whole shape. `zernike`, `poke` and `pattern` add to the **bias**, w
 All commands below are `libby modify sg.dm.<keyword> <value>`; a trigger such as `zero`
 takes `1`. Every keyword, what it takes and how to use it, is on {doc}`dm_keywords`.
 
+```{tip}
+Every command on one page, ready to copy: {doc}`dm_commands`.
+```
+
 ## Start of day
 
 ### 1. Check the daemon
 
 ```bash
-who                                   # agree with anyone else logged in
-sight status sg_dm                 # active, enabled
-libby show sg.dm.status            # zeroed: 0.0000,0.0000, ...
+who                      # agree with anyone else logged in
+sight status sg_dm       # active, enabled
+libby show sg.dm.status  # zeroed: 0.0000,0.0000, ...
 ```
 
 `status` is one line: the state, then the lowest and highest actuator value (normalized:
@@ -65,8 +69,8 @@ box off they have still read "link up, HV on". The pupil camera is the check.
 ### 3. Apply the flat and check it moves
 
 ```bash
-libby modify sg.dm.flatten 1       # ramp to the inst flat, about 12 steps
-libby show sg.dm.status            # holding: ... last command flat inst
+libby modify sg.dm.flatten 1  # ramp to the inst flat, about 12 steps
+libby show sg.dm.status       # holding: ... last command flat inst
 ```
 
 The pupil should change smoothly. If nothing changes on the camera, the box is probably off.
@@ -89,8 +93,8 @@ The pupil should change smoothly. If nothing changes on the camera, the box is p
 `zernike`, `poke` and `pattern` add to the bias. It starts as `inst`, the instrument flat.
 
 ```bash
-libby show sg.dm.bias              # inst
-libby modify sg.dm.bias mean400    # any listed flat, or zero
+libby show sg.dm.bias            # inst
+libby modify sg.dm.bias mean400  # any listed flat, or zero
 ```
 
 `inst` already uses most of the guard's room at the edge of the pupil (its largest neighbor
@@ -103,8 +107,8 @@ Write each term as `noll,amplitude`, and separate terms with `;`. The amplitude 
 peak-to-valley in command units: 0.02 is about 5 V.
 
 ```bash
-libby modify sg.dm.zernike 4,0.02                   # focus
-libby modify sg.dm.zernike "4,0.02;2,-0.01"         # focus and tip together
+libby modify sg.dm.zernike 4,0.02            # focus
+libby modify sg.dm.zernike "4,0.02;2,-0.01"  # focus and tip together
 libby modify sg.dm.zernike "4,0.025;2,-0.01;5,0.005"
 libby show sg.dm.lastcommand
 ```
@@ -127,8 +131,8 @@ Terms combined have less room.
 
 ```bash
 libby modify sg.dm.saveshape '{"name": "aligned_dec16", "note": "focus and tip for the WFS"}'
-libby show sg.dm.shapes            # aligned_dec16 is listed
-libby modify sg.dm.shape aligned_dec16    # load it again any time
+libby show sg.dm.shapes                 # aligned_dec16 is listed
+libby modify sg.dm.shape aligned_dec16  # load it again any time
 ```
 
 A saved shape is the whole mirror, bias included. Names cannot be reused; add the date.
@@ -136,12 +140,14 @@ A saved shape is the whole mirror, bias included. Names cannot be reused; add th
 ### Other tools
 
 ```bash
-libby modify sg.dm.poke "309,0.05"                  # one actuator on the bias
-libby modify sg.dm.poke "309,0.05;310,-0.03"        # several
-libby modify sg.dm.actuator '{"index": 309, "value": 0.4}'   # set one, keep the rest
+libby modify sg.dm.poke "309,0.05"  # one actuator on the bias
+libby modify sg.dm.poke "309,0.05;310,-0.03"  # several
+# set one, keep the rest
+libby modify sg.dm.actuator '{"index": 309, "value": 0.4}'
 libby modify sg.dm.pattern '{"name": "letter_f", "amplitude": 0.1}'
-libby modify sg.dm.routine '{"name": "flash_edge"}'   # edge actuators flash for 12 s
-libby modify sg.dm.routinestop 1                       # end a routine, back on the bias
+# edge actuators flash for 12 s
+libby modify sg.dm.routine '{"name": "flash_edge"}'
+libby modify sg.dm.routinestop 1    # end a routine, back on the bias
 ```
 
 Patterns: `grid`, `rows`, `columns`, `crosshair`, `letter_f`, `edge`; `grid`, `rows` and
@@ -162,10 +168,12 @@ Copy the file into `/var/lib/sight/dm/files/` on hesperus, then load it by its a
 path:
 
 ```bash
-scp my_shape.npy hespy@sight.caltech.edu:/var/lib/sight/dm/files/   # from your own machine
+# from your own machine
+scp my_shape.npy hespy@sight.caltech.edu:/var/lib/sight/dm/files/
 libby modify sg.dm.shape /var/lib/sight/dm/files/my_shape.npy
-libby show sg.dm.lastcommand                         # the file, and how many values were clipped
-libby modify sg.dm.saveshape '{"name": "my_shape", "note": "why"}'   # keep it by name
+libby show sg.dm.lastcommand  # the file, and how many values were clipped
+# keep it by name
+libby modify sg.dm.saveshape '{"name": "my_shape", "note": "why"}'
 ```
 
 The daemon cannot read home folders or `/tmp`: a file in `~` is refused with "Permission
@@ -182,9 +190,10 @@ denied" or "not found". Use `/var/lib/sight/dm/files/`, or any folder outside `/
 ## End of day
 
 ```bash
-libby modify sg.dm.saveshape '{"name": "aligned_dec16b", "note": "end of day"}'   # if worth keeping
-libby modify sg.dm.zero 1          # ramp to 0 V
-libby show sg.dm.status            # zeroed
+# if worth keeping
+libby modify sg.dm.saveshape '{"name": "aligned_dec16b", "note": "end of day"}'
+libby modify sg.dm.zero 1  # ramp to 0 V
+libby show sg.dm.status    # zeroed
 ```
 
 Then switch the driver box off at its front panel. Leave the daemon running: it holds the
@@ -327,11 +336,11 @@ is on. The full list is on {doc}`dm_keywords`.
 The real-time loop opens the mirror itself, so the daemon has to let go of it first:
 
 ```bash
-libby modify sg.dm.release 1        # ramp to zero and close the card
-libby show sg.dm.mirrorstate        # released
+libby modify sg.dm.release 1   # ramp to zero and close the card
+libby show sg.dm.mirrorstate   # released
 # Run the RTC; it closes the mirror when done
-libby modify sg.dm.takeover 1       # reopen the card, sending nothing
-libby show sg.dm.mirrorstate        # zeroed
+libby modify sg.dm.takeover 1  # reopen the card, sending nothing
+libby show sg.dm.mirrorstate   # zeroed
 ```
 
 While released, every command, readback, `safe` and `isconnected true` is refused with
