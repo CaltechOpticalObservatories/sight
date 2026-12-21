@@ -166,7 +166,8 @@ predicted. Whether the mirror moved needs the camera.
 
 Round A, in order (``dc`` is ``daemon_check.py -c CONFIG``, ``kw`` the ``libby`` command
 line). Round A ran on earlier keyword names: ``flatten`` where this now says
-``flat inst``, and ``actuator`` where Phase 3 now pokes on the zero bias. Each powered step needs the bench operator's go and, from Phase 2 on, a camera frame:
+``flat inst``, and ``actuator`` where Phase 3 now pokes on the zero bias. Each powered step
+needs the bench operator's go and, from Phase 2 on, a camera frame:
 
 .. list-table::
    :header-rows: 1
