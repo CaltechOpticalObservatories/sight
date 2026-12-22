@@ -113,6 +113,27 @@ daemon later.
 
 4. Deploy the host's instances: `sight deploy --new`.
 
+5. Keep system updates from restarting the daemons. A daemon should only be
+   restarted when someone chooses to, never in the middle of an observation or a
+   test. A restart drops the device's session, interrupts any command or routine
+   in progress, and can leave the device in a different state from the one the
+   observer or tester set up. After an upgrade, including the daily unattended
+   one, Ubuntu's `needrestart` restarts every service that uses an updated
+   library, which on hesperus has restarted every SIGHT daemon at about 06:40
+   UTC. This drop-in tells it to leave the `sight@` units alone:
+
+   ```bash
+   sudo tee /etc/needrestart/conf.d/50-sight.conf >/dev/null <<'EOF'
+   # SIGHT daemons: no unplanned restarts during observing or testing
+   $nrconf{override_rc}->{qr(^sight@)} = 0;
+   EOF
+   sudo perl -c /etc/needrestart/conf.d/50-sight.conf
+   ```
+
+   `sudo needrestart -r l` lists, without restarting anything, the daemons still
+   running an old library. Restart those when nobody is observing or testing,
+   with `sight restart <instance>`.
+
 Re-run `install.sh` to enrol more operators, after a dependency change, or to
 repair a host. `--checkout <branch or tag>` fetches and checks that out first.
 
