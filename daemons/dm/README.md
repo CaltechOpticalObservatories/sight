@@ -11,7 +11,8 @@ Every command goes through two safety checks:
   the reason, and nothing is sent.
 - **Ramp:** a change goes out in steps of at most 0.05 per actuator.
 
-Stopping the daemon ramps the mirror to zero and closes the card.
+Stopping or restarting the daemon leaves the mirror as it is. Every case that zeroes it is
+listed in "When the mirror goes to zero" in `docs/operations/dm.md`.
 
 Commands are 0 to 1, where 1 is 248 V (`vlim` in `settings`) and the soft limit is 0.98.
 Zeroed actuators (0 V) are safe. Every command
@@ -63,7 +64,7 @@ The reason prints with the refusal, and nothing moves. Common ones:
 - "not connected": `libby modify sg.dm.isconnected true`.
 - "released to the fast control; takeover first": the RTC has the mirror;
   `libby modify sg.dm.takeover 1` when it is done.
-- "the last session did not close cleanly": the daemon crashed holding a shape. If the
+- "the last session left the mirror holding a shape": a stop or crash left it. If the
   box stayed on, `libby modify sg.dm.held saved`; if it was power-cycled since,
   `libby modify sg.dm.held zero`. Commands work again after either.
 

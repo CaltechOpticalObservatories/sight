@@ -4,21 +4,25 @@ Daemon sg.dm for the SIGHT deformable mirror, a BMC kilo-DM (648 actuators) on P
 
 For calibrations and everyday engineering; the RTC's fast control is separate. It is the
 only process that opens the mirror while it runs. Connecting only reads. The mirror is
-taken to hold the command the last session saved, which is zero after a clean stop and its
-last shape after a crash (kill -9 can neither ramp nor close), and every ramp starts from
-it. restore ramps to the shape held when the mirror last closed (disconnect, stop or
-release; a mirror already at zero leaves the shape before it), or after a crash the shape
-still held.
+taken to hold the command the last session saved, which is zero after a disconnect and its
+last shape after a service stop or a crash, and every ramp starts from it. restore ramps to
+the shape held when the mirror last closed (disconnect or release; a mirror already at zero
+leaves the shape before it), or after a stop or crash the shape still held.
 
-As the box may have been power-cycled to zero since a crash, commands and readbacks wait for
-held: saved (ramps start from the shape) or zero (one zero is sent, moving nothing). Closing
-before that skips the ramp to zero.
+Nothing moves without a command. A service stop (restart, deploy, SIGHUP) leaves the mirror
+holding and exits without closing the card, as the SDK zeroes the mirror whenever it closes;
+only the host shutting down ramps a stop to zero, as nothing watches the mirror until it is
+back. zero, isconnected false and shutdown ramp to zero; the SDK zeroes the mirror again as
+it closes.
+
+As the box may have been power-cycled to zero since a stop or crash, commands and readbacks
+wait for held: saved (ramps start from the shape) or zero (one zero is sent, moving
+nothing). Closing before that skips the ramp to zero.
 
 Commands are absolute and normalized: 0 is 0 V and 1 is the profile's vlim. Every command
 is clipped to the soft limits, refused if neighboring actuators would differ by more than
 the guard's neighbor step, and sent as a ramp of steps no larger than the ramp step (both in
-settings). zero, disconnect and service stop all ramp to zero; the SDK zeroes the mirror
-again as it closes.
+settings).
 Each command is logged and appended to a daily history file.
 
 shape ramps to a shape by name, from the driver's versioned shapes folder or the daemon's
@@ -61,6 +65,8 @@ Usage:
 import argparse
 import dataclasses
 import functools
+import logging
+import os
 import subprocess
 import threading
 import time
@@ -129,6 +135,11 @@ GIT_TIMEOUT_S: Final = 5.0
 UNKNOWN_COMMIT: Final = "unknown"
 # In the state folder while the mirror is released, so a restart does not take it back
 RELEASED_MARKER: Final = "released"
+# In the state folder after a service stop left the mirror holding, so the next start can
+# tell it from a crash
+LEFT_HOLDING_MARKER: Final = "left_holding"
+SYSTEMCTL_TIMEOUT_S: Final = 2.0
+HOST_STOPPING: Final = "stopping"
 RESTORE_FILE: Final = "restore_point.npy"
 RELEASED: Final = "released"
 RELEASED_ERROR: Final = "the mirror is released to the fast control; takeover first"
@@ -136,8 +147,8 @@ UNCONFIRMED: Final = "unconfirmed"
 HELD: Final = ("saved", "zero")
 # What held reads after a clean connect, and while disconnected
 NOTHING_HELD: Final = "none"
-UNCONFIRMED_ERROR: Final = ("the last session did not close cleanly; write held saved if the "
-                            "box kept its shape or zero if it was power-cycled")
+UNCONFIRMED_ERROR: Final = ("the last session left the mirror holding a shape; write held saved "
+                            "if the box kept it or held zero if it was power-cycled")
 
 
 class HandoffRoute(StrEnum):
@@ -182,6 +193,17 @@ def _path(value: Any, where: str) -> Path:
 def _pair(values: FloatArray) -> str:
     """Return the smallest and largest value as 'min,max'."""
     return VALUE_SEPARATOR.join(f"{value:.4f}" for value in (values.min(), values.max()))
+
+
+def _host_stopping() -> bool:
+    """True while systemd shuts the host down or reboots it; False when that cannot be told,
+    so the mirror is left alone."""
+    try:
+        result = subprocess.run(["systemctl", "is-system-running"], capture_output=True,
+                                text=True, timeout=SYSTEMCTL_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() == HOST_STOPPING
 
 
 def _commit(folder: Path) -> str:
@@ -251,13 +273,20 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         # Serializes commands, ramps and connection changes; the last write wins
         self._lock = threading.RLock()
         self._last = LastCommand()
-        # UNCONFIRMED after an unclean stop until held says what the box holds, then that
+        # UNCONFIRMED after a stop or crash left a shape, until held says what the box holds
         self._held = NOTHING_HELD
+        # Set by a stop that leaves the mirror holding, so main() skips the SDK's close
+        self._left_holding = False
 
     @property
     def dm(self) -> BmcDmController:
         """The mirror driver, built from the driver config the hardware section names."""
         return _started(self._dm, "mirror")
+
+    @property
+    def left_holding(self) -> bool:
+        """True once a stop has left the card open with the mirror holding its shape."""
+        return self._left_holding
 
     @property
     def limits(self) -> MotionLimits:
@@ -334,9 +363,28 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
             self.logger.warning("Mirror not available (%s); starting disconnected", error)
 
     def on_stop(self) -> None:
-        """Ramp to zero and disconnect, or leave a released mirror alone; failures are
-        logged, as nobody is left to ask."""
-        self._close()
+        """Leave the mirror as it is, or ramp to zero and disconnect while the host shuts
+        down; failures are logged, as nobody is left to ask."""
+        if _host_stopping():
+            self.logger.warning("Host shutting down: ramping the mirror to zero")
+            self._close()
+            return
+        self._leave()
+
+    def _leave(self) -> None:
+        """Stop a routine where it is and keep the card open, so nothing moves."""
+        self._stop_routine("stop")
+        with self._lock:
+            if not self._connected():
+                return
+            self._left_holding = True
+            held = self.dm.get_vector()
+            if not np.any(held):
+                self.logger.info("Stopping with the mirror at zero")
+                return
+            (_started(self._state, "state folder") / LEFT_HOLDING_MARKER).touch()
+        self.logger.warning("Stopping with the mirror holding %s; the next start waits for held",
+                            _pair(held))
 
     def _state_dir(self) -> Path:
         """Create and return the folder for the last command and saved shapes, with the
@@ -779,12 +827,17 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
             self.dm.connect()
             self._last = LastCommand()
             held = self.dm.get_vector()
-            # A clean stop saves zero, so a saved shape means the last session crashed; the box
+            # A disconnect saves zero, so a saved shape means a stop or crash left it; the box
             # holds that shape, or zero if it was power-cycled since
             self._held = UNCONFIRMED if np.any(held) else NOTHING_HELD
+            marker = _started(self._state, "state folder") / LEFT_HOLDING_MARKER
+            stopped = marker.exists()
+            marker.unlink(missing_ok=True)
             if self._unconfirmed:
-                self.logger.warning("%s; it held %s (the driver says zeroed, as it cannot tell "
-                                    "a crash from a clean close)", UNCONFIRMED_ERROR, _pair(held))
+                self.logger.warning("%s; %s %s (the driver says zeroed, as it cannot tell)",
+                                    UNCONFIRMED_ERROR,
+                                    "a service stop left it holding" if stopped
+                                    else "it crashed holding", _pair(held))
                 self._save_restore_point(held)
 
     def _close(self, *, release: bool = False) -> list[str]:
@@ -828,8 +881,9 @@ class DmDaemon(SightDriverDaemon):  # pylint: disable=abstract-method,too-many-i
         (_started(self._state, "state folder") / RELEASED_MARKER).touch()
 
     def _shutdown(self) -> None:
-        """Stop the daemon; on_stop ramps to zero and disconnects."""
-        self.logger.info("Shutting down on keyword request")
+        """Ramp to zero, disconnect and stop the daemon."""
+        self.logger.info("Shutting down on keyword request: ramping to zero")
+        self._close()
         self.request_stop()
 
 
@@ -839,7 +893,13 @@ def main() -> None:
     parser.add_argument("-c", "--config", required=True,
                         help="path to the daemon config (YAML or JSON)")
     args = parser.parse_args()
-    DmDaemon.from_config_file(args.config).serve()
+    daemon = DmDaemon.from_config_file(args.config)
+    daemon.serve()
+    if daemon.left_holding:
+        # The SDK object's destructor closes the card, and closing zeroes the mirror without
+        # a ramp; exit the way kill -9 does, once the logs are written
+        logging.shutdown()
+        os._exit(0)
 
 
 if __name__ == "__main__":

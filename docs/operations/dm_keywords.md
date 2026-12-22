@@ -31,7 +31,7 @@ description on the command line, with each field of a dict keyword. That text li
 | `isconnected` | read, write | `true` or `false` | Whether the daemon has the mirror open. `true` connects and sends nothing; `false` ramps to zero and closes |
 | `mirrorstate` | read | `off`, `zeroed`, `holding`, `unconfirmed`, `released` | One word for where the mirror stands (below) |
 | `status` | read | JSON object | The state, value range, largest neighbor step and last command (below) |
-| `held` | read, write | `saved` or `zero` | Only after a crash: say what the box holds. Reads `none`, `unconfirmed`, or what you wrote |
+| `held` | read, write | `saved` or `zero` | Only after a stop or crash left a shape: say what the box holds. Reads `none`, `unconfirmed`, or what you wrote |
 | `zero` | trigger | `1` | Ramps every actuator to 0 V, the safe state, and stays connected |
 | `shutdown` | trigger | `1` | Ramps to zero, closes and stops the daemon. It stays stopped until `sight start sg_dm` |
 | `serialnumber` | read | `30CW009#052` | The mirror |
@@ -44,7 +44,7 @@ description on the command line, with each field of a dict keyword. That text li
 | `off` | The daemon does not have the mirror open | `libby modify sg.dm.isconnected true` |
 | `zeroed` | Every actuator at 0 V | Ready |
 | `holding` | A shape is on the mirror; `status` says which | Carry on, or `zero 1` |
-| `unconfirmed` | The daemon crashed while holding a shape; every command waits | `held saved` if the box stayed on, `held zero` if it was power-cycled |
+| `unconfirmed` | A stop or crash left a shape on the mirror; every command waits | `held saved` if the box stayed on, `held zero` if it was power-cycled |
 | `released` | The real-time loop has the mirror; every command is refused | `takeover 1` once it is done |
 
 ### Reading `status`
@@ -160,7 +160,7 @@ patterns that reach the edge only at about 0.01. Use `bias zero` for larger patt
 libby modify sg.dm.saveshape '{"name": "aligned_dec18", "note": "focus tweak for the WFS"}'
 libby modify sg.dm.shape aligned_dec18
 libby modify sg.dm.shape /var/lib/sight/dm/files/my_shape.npy
-libby modify sg.dm.restore 1  # after an unplanned restart
+libby modify sg.dm.restore 1  # after a reboot or a power cycle
 ```
 
 Shape files: `.npy` with 648 values or a 28 x 28 surface, or `.txt` with 648 values. Put

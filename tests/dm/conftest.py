@@ -53,6 +53,12 @@ def dm_daemon() -> ModuleType:
     return module
 
 
+@pytest.fixture(autouse=True)
+def host_running(monkeypatch: pytest.MonkeyPatch, dm_daemon: ModuleType) -> None:
+    """The host is not shutting down, whatever systemd says on the test machine."""
+    monkeypatch.setattr(dm_daemon, "_host_stopping", lambda: False)
+
+
 @pytest.fixture
 def dm_config(tmp_path: pathlib.Path) -> dict[str, Any]:
     """A daemon config like config/sg/sg_dm.yaml, without the ramp's pause."""

@@ -110,7 +110,7 @@ sight status -v sg_wfs
 sight logs sg_wfs -f  # follow one daemon's log (Ctrl-C to stop following)
 sight start sg_dm     # start one daemon
 sight start sg        # start every deployed sg_* daemon
-sight stop sg_dm      # make its device safe and stop it
+sight stop sg_wfs     # make its device safe and stop it
 sight restart sg_dm   # stop, then start again
 sight doctor          # report what is wrong, and the fix
 ```
@@ -143,7 +143,8 @@ Leave the daemons running. Stopping one is for when another program needs the de
 2. **Read the refusal and the log:** `sight logs <instance>` or
    `sight status -v <instance>`.
 3. **The daemon does not answer** (`libby` times out): `sight status <instance>`, then
-   `sight restart <instance>`. `sight stop` still makes the device safe.
+   `sight restart <instance>`. `sight stop` still makes the camera safe; the mirror keeps
+   its shape until you zero it.
 4. **Nothing answers** (`libby list 'sg.%'` finds nothing): the broker or
    `~/.libby/cli_config.yaml`. Run `sight doctor`.
 5. **Tell the software team** what you ran, what it printed, and the time.
@@ -214,9 +215,10 @@ for the mirror (every actuator at 0 V is its safe state). The power switch has n
 `libby` prints the reason and the device is left as it was. Read the reason before you
 try anything else; the device pages list the common ones.
 
-**Stopping a daemon makes its device safe.** `sight stop` runs the daemon's own shutdown,
-the same as writing `isconnected false`: the camera goes to its safe state, the mirror
-ramps to zero. If a daemon crashes, systemd restarts it within 5 s.
+**Stopping a daemon.** `sight stop` runs the daemon's own shutdown. The camera goes to its
+safe state, the same as writing `isconnected false`. The mirror moves only on a command,
+so it keeps its shape: zero it first (`sg.dm.zero 1`) if you want it at 0 V. A hesperus
+shutdown or reboot zeroes it anyway. If a daemon crashes, systemd restarts it within 5 s.
 
 ## See also
 

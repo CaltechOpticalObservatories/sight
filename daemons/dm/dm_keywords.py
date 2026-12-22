@@ -83,11 +83,11 @@ KEYWORDS: Final[Mapping[str, KeywordSpec]] = MappingProxyType({
         }),
     "mirrorstate": KeywordSpec(
         "string", "off (not open), zeroed (every actuator at 0 V), holding (a shape is on the "
-        "mirror), unconfirmed (after an unclean stop, until held is written) or released (the "
-        "fast control has it, until takeover)."),
+        "mirror), unconfirmed (a stop or crash left a shape, until held is written) or "
+        "released (the fast control has it, until takeover)."),
     "held": KeywordSpec(
-        "string", "Only after an unclean stop (mirrorstate unconfirmed), when every command "
-        "waits for it: write saved if the box stayed on and kept the last shape, zero if it "
+        "string", "Only after a stop or crash left a shape (mirrorstate unconfirmed), when every "
+        "command waits for it: write saved if the box stayed on and kept it, zero if it "
         "was power-cycled. Reads none after a clean start, unconfirmed until written, then "
         "what was written.", COMMAND_TIMEOUT_S),
     "zero": _write("Ramp every actuator to 0 V, which is safe, and stay connected."),
@@ -144,8 +144,8 @@ KEYWORDS: Final[Mapping[str, KeywordSpec]] = MappingProxyType({
         fields={"name": Field("string", description="Letters, digits, _ or -; a name already "
                                                     "used is refused"),
                 "note": Field("string", required=False, description="What for")}),
-    "restore": _write("Ramp back to the shape held when the mirror last closed (disconnect, "
-                      "service stop or release), for example after a restart."),
+    "restore": _write("Ramp back to the shape held when the mirror last closed (disconnect "
+                      "or release), or after a stop or crash the shape still held."),
     "command": KeywordSpec(
         "dict", "Write values to ramp to them; reads every actuator's value now, in actuator "
         "order.", COMMAND_TIMEOUT_S,
