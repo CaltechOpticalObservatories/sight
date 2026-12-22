@@ -141,8 +141,8 @@ zero and closes the card since Sight treats SIGHUP like SIGTERM; in Round A it d
 not pipe its output through ``tee``; Ctrl-C ends ``tee`` first and the shutdown lines are
 lost.
 
-``scripts/daemon_check.py -c CONFIG`` runs each step. It reads the guard, ramp, soft limits
-and bias from the daemon's keywords and predicts with the daemon's own shape and guard
+``scripts/daemon_check.py -c CONFIG`` runs each step. It reads the guard, ramp and soft
+limits from ``settings`` and the bias from ``bias`` and predicts with the daemon's own shape and guard
 code; a ``PASS`` means the command went through the daemon, the guard and the history as
 predicted. Whether the mirror moved needs the camera.
 
@@ -165,7 +165,9 @@ predicted. Whether the mirror moved needs the camera.
      - Fits the last ``zernike`` 2, 3 and 4 sends, minus their bias, to tilt, tilt and focus
 
 Round A, in order (``dc`` is ``daemon_check.py -c CONFIG``, ``kw`` the ``libby`` command
-line). Each powered step needs the bench operator's go and, from Phase 2 on, a camera frame:
+line). Round A ran on earlier keyword names: ``flatten`` where this now says
+``flat inst``, and ``actuator`` where Phase 3 now pokes on the zero bias. Each powered step
+needs the bench operator's go and, from Phase 2 on, a camera frame:
 
 .. list-table::
    :header-rows: 1
@@ -186,7 +188,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        three times
      - Nothing changes
    * - 3. First motion
-     - ``dc send actuator '{"index": 309, "value": 0.05}'``, then 0.10, 0.15, 0.20
+     - ``kw modify sg.dm.bias zero``; ``dc send poke 309,0.05``, then 0.10, 0.15, 0.20
        (refused); ``dc send zero``
      - One spot growing
    * - 4. Map
@@ -195,7 +197,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        ``grid`` at spacing 2 and its four offsets, all at 0.1
      - The map; the F the right way round
    * - 5. Flats
-     - ``dc send flatten``; ``dc send shape`` with ``inst`` transposed by path;
+     - ``dc send flat inst``; ``dc send shape`` with ``inst`` transposed by path;
        ``dc send flat`` with each flat; ``bmc_basic`` refused
      - ``inst`` or its transpose
    * - 6. Alignment
@@ -208,7 +210,7 @@ line). Each powered step needs the bench operator's go and, from Phase 2 on, a c
        ``disconnect``; ``dc routine turbulence`` with a ``seed``
      - Flashing edge, moving wavefront
    * - 8. Persistence
-     - ``dc send flatten``; ``isconnected false``; ``isconnected true``;
+     - ``dc send flat inst``; ``isconnected false``; ``isconnected true``;
        ``dc send restore``; the same across a SIGTERM restart; ``dc state``
      - The same image back
    * - 9. Service, crash

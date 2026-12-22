@@ -9,7 +9,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 LTEST: Final = Path("/opt/Boston Micromachines/sys/bin/bmc_ltest")
 LTEST_TIMEOUT_S: Final = 10.0
@@ -53,18 +53,16 @@ class CardStatus:
             raise RuntimeError(f"bmc_ltest reported no {register} register")
         return bit in self.flags[register]
 
-    def summary(self) -> str:
-        """Return the reading as one line, 'ok: ...' or 'problems: ...; ...'."""
-        registers = [f"{register} {self.values[register]} ({self._bits(register)})"
-                     for register in REGISTERS if register in self.flags]
-        reading = ", ".join([f"hardware {self.values.get('hw_rev', '?')}", *registers])
-        if self.problems:
-            return f"problems: {'; '.join(self.problems)}; {reading}"
-        return f"ok: {reading}"
+    def report(self) -> dict[str, Any]:
+        """Return the reading as JSON-ready fields: ok, problems, hardware, then each
+        register's hex value and set bits (None for a register the reading lacked)."""
+        registers = {register: {"value": self.values[register], "set": self._bits(register)}
+                     if register in self.flags else None for register in REGISTERS}
+        return {"ok": not self.problems, "problems": list(self.problems),
+                "hardware": self.values.get("hw_rev", ""), **registers}
 
-    def _bits(self, register: str) -> str:
-        bits = [bit for bit in REGISTERS[register] if bit in self.flags[register]]
-        return ", ".join(bits) or "clear"
+    def _bits(self, register: str) -> list[str]:
+        return [bit for bit in REGISTERS[register] if bit in self.flags[register]]
 
 
 def parse(text: str) -> CardStatus:

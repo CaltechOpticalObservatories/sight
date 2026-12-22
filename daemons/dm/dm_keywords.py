@@ -49,63 +49,87 @@ def _write(description: str) -> KeywordSpec:
     return KeywordSpec("trigger", f"{description} Write 1.", COMMAND_TIMEOUT_S)
 
 
+def _shape(kind: Literal["float", "int"], description: str, units: str | None = None) -> Field:
+    """A status field about the shape held, null while the mirror cannot be read."""
+    return Field(kind, units=units, description=description, nullable=True)
+
+
 KEYWORDS: Final[Mapping[str, KeywordSpec]] = MappingProxyType({
-    # Daemon
+    # Daemon and mirror
     "isconnected": KeywordSpec(
         "bool", "Whether the daemon has the mirror open. Write true to open it (nothing is "
         "sent) or false to ramp to zero and close it; true is refused while released.",
         CONNECT_TIMEOUT_S),
     "status": KeywordSpec(
-        "string", "One line: the mirror state, the lowest and highest actuator value as "
-        "'min,max' (normalized: 0 is 0 V, 1 is vlim), the largest neighbor step and the last "
-        "command. Example: 'holding: 0.2066,0.3757, largest neighbor step 0.138, last command "
-        "flat mean250'."),
+        "dict", "Snapshot of the mirror, one JSON object with every field always "
+        "present; the shape fields are null while it cannot be read (off, unconfirmed, "
+        "released). Values are normalized: 0 is 0 V, 1 is settings.vlim.",
+        fields={
+            "state": Field("string", description="As mirrorstate"),
+            "min": _shape("float", "Lowest actuator value, normalized"),
+            "max": _shape("float", "Highest actuator value, normalized"),
+            "minvolts": _shape("float", "min times vlim", units="V"),
+            "maxvolts": _shape("float", "max times vlim", units="V"),
+            "neighborstep": _shape("float", "Largest difference between grid neighbors, "
+                                            "normalized"),
+            "atlimit": _shape("int", "Actuators at a nonzero soft limit"),
+            "lastcommand": Field("string", description="What the daemon last sent; poke, "
+                                                       "zernike and pattern end 'on <bias>'; "
+                                                       "empty since connect"),
+            "lastcommandtime": Field("string", description="When it was sent, ISO 8601 UTC; "
+                                                           "empty since connect"),
+            "clipped": Field("int", description="Values of the last command clipped to the "
+                                                "soft limits"),
+        }),
+    "mirrorstate": KeywordSpec(
+        "string", "off (not open), zeroed (every actuator at 0 V), holding (a shape is on the "
+        "mirror), unconfirmed (after an unclean stop, until held is written) or released (the "
+        "fast control has it, until takeover)."),
     "held": KeywordSpec(
         "string", "Only after an unclean stop (mirrorstate unconfirmed), when every command "
         "waits for it: write saved if the box stayed on and kept the last shape, zero if it "
-        "was power-cycled. Reads unconfirmed or confirmed.", COMMAND_TIMEOUT_S),
-    "safe": _write("Ramp every actuator to 0 V and stay connected; the same as zero."),
+        "was power-cycled. Reads none after a clean start, unconfirmed until written, then "
+        "what was written.", COMMAND_TIMEOUT_S),
+    "zero": _write("Ramp every actuator to 0 V, which is safe, and stay connected."),
     "shutdown": KeywordSpec(
         "trigger", "Ramp to zero, close the mirror and stop this daemon; it stays stopped "
         "until the service is started again. Write 1."),
-    # Identity
     "serialnumber": KeywordSpec("string", "Mirror serial number, from the driver config."),
-    "configname": KeywordSpec(
-        "string", "Name of the driver config in use, as the config gives it."),
-    "actuators": KeywordSpec(
-        "int", "Number of actuators, on the driver's actuator map; indices run from 0 to "
-        "actuators - 1."),
-    "vlim": KeywordSpec(
-        "float", "Voltage a command of 1 gives, from BMC's profile. Every value is "
-        "normalized: 0 is 0 V, 1 is vlim.", units="V"),
-    # Limits
-    "minimum": KeywordSpec(
-        "float", "Lower soft limit, normalized; lower values in a command are clipped to it "
-        "and counted in lastcommand."),
-    "maximum": KeywordSpec(
-        "float", "Upper soft limit, normalized; higher values in a command are clipped to it "
-        "and counted in lastcommand."),
-    "maxneighborstep": KeywordSpec(
-        "float", "The guard: largest difference between grid neighbors a command may have "
-        "after clipping, normalized. A command over it is refused and nothing is sent."),
-    "rampstep": KeywordSpec(
-        "float", "Largest change of any actuator in one ramp step, normalized; larger changes "
-        "go out as several steps."),
-    # Flats
+    "settings": KeywordSpec(
+        "dict", "What the daemon works to, from the driver config and the daemon "
+        "config.",
+        fields={
+            "name": Field("string", description="Driver config name"),
+            "serialnumber": Field("string", description="Mirror serial number"),
+            "actuators": Field("int", description="Actuator count; indices run from 0"),
+            "vlim": Field("float", units="V", description="Voltage a command of 1 gives"),
+            "minimum": Field("float", description="Lower soft limit, normalized"),
+            "maximum": Field("float", description="Upper soft limit, normalized"),
+            "maxneighborstep": Field("float", description="The guard: commands with a larger "
+                                                          "neighbor step are refused"),
+            "rampstep": Field("float", description="Largest change of any actuator per ramp "
+                                                   "step"),
+            "defaultflat": Field("string", description="Bias at start; empty without one"),
+        }),
+    "cardstatus": KeywordSpec(
+        "dict", f"PCIe card registers from bmc_ltest -i. {CARD_CAVEAT}",
+        COMMAND_TIMEOUT_S,
+        fields={
+            "ok": Field("bool", description="True when problems is empty"),
+            "problems": Field("any", description="List of what is wrong, empty when ok"),
+            "hardware": Field("string", description="Hardware revision"),
+            "fiber": Field("any", description='{"value": hex, "set": [bits]}; channel_up and '
+                                              'lane_up mean the fiber link is up'),
+            "hv": Field("any", description='{"value": hex, "set": [bits]}; hv_on means high '
+                                           'voltage is on'),
+            "kilo": Field("any", description='{"value": hex, "set": [bits]}'),
+        }),
     "flats": KeywordSpec(
         "string", f"Flat names to give flat or bias, from the driver config, separated by "
         f"'{LIST_SEPARATOR}'."),
-    "defaultflat": KeywordSpec(
-        "string", "The flat flatten ramps to, and the bias at start; empty without one."),
-    "flatten": _write("Ramp to the default flat (defaultflat)."),
     "flat": KeywordSpec(
         "string", "Write a name from flats to ramp to that flat; reads the flat last applied, "
         "empty once any other command is sent.", COMMAND_TIMEOUT_S),
-    # Whole-mirror commands
-    "zero": _write("Ramp every actuator to 0 V."),
-    "restore": _write("Ramp back to the shape held when the mirror last closed (disconnect, "
-                      "service stop or release), for example after a restart."),
-    # Shapes
     "shapes": KeywordSpec(
         "string", f"Shape names to give shape: saved with saveshape and versioned in the "
         f"driver repository, separated by '{LIST_SEPARATOR}'."),
@@ -114,6 +138,14 @@ KEYWORDS: Final[Mapping[str, KeywordSpec]] = MappingProxyType({
         f"x 28) or .txt (648 values) file, to ramp to it; reads the shape last applied, empty "
         f"once any other command is sent. The service cannot read home folders or /tmp: use "
         f"${SHAPE_FILES}.", COMMAND_TIMEOUT_S),
+    "saveshape": KeywordSpec(
+        "dict", "Save what the mirror holds now as a new shape, with a .json record of when "
+        "and why; shape loads it back.",
+        fields={"name": Field("string", description="Letters, digits, _ or -; a name already "
+                                                    "used is refused"),
+                "note": Field("string", required=False, description="What for")}),
+    "restore": _write("Ramp back to the shape held when the mirror last closed (disconnect, "
+                      "service stop or release), for example after a restart."),
     "command": KeywordSpec(
         "dict", "Write values to ramp to them; reads every actuator's value now, in actuator "
         "order.", COMMAND_TIMEOUT_S,
@@ -121,22 +153,11 @@ KEYWORDS: Final[Mapping[str, KeywordSpec]] = MappingProxyType({
                                                    "of 28, normalized"),
                 "note": Field("string", required=False,
                               description="Why, kept in the history file")}),
-    "actuator": KeywordSpec(
-        "dict", "Ramp one actuator to an absolute value; the others keep theirs (unlike poke, "
-        "which starts from the bias).", COMMAND_TIMEOUT_S,
-        fields={"index": Field("int", description="Actuator number, from 0"),
-                "value": Field("float", description="Absolute, normalized")}),
-    "saveshape": KeywordSpec(
-        "dict", "Save what the mirror holds now as a new shape, with a .json record of when "
-        "and why; shape loads it back.",
-        fields={"name": Field("string", description="Letters, digits, _ or -; a name already "
-                                                    "used is refused"),
-                "note": Field("string", required=False, description="What for")}),
     # Shapes on top of the bias
     "bias": KeywordSpec(
         "string", f"What poke, zernike, pattern and routines add to: a flat name or "
         f"'{ZERO_BIAS}'. Setting it moves nothing; a restart sets it back to the default "
-        f"flat."),
+        f"flat (in settings)."),
     "poke": KeywordSpec(
         "string", f"Ramp to the bias plus amplitudes on single actuators, as "
         f"'actuator,amplitude' terms joined by '{LIST_SEPARATOR}', e.g. "
@@ -165,53 +186,13 @@ KEYWORDS: Final[Mapping[str, KeywordSpec]] = MappingProxyType({
     "routinestop": _write("Stop the running routine and ramp back to its bias."),
     "routinestatus": KeywordSpec(
         "string", "'idle', 'running <name>: step i of n' or how the last routine ended."),
-    # Box status
-    "cardstatus": KeywordSpec(
-        "string", f"PCIe card registers, 'ok: ...' or 'problems: ...'. {CARD_CAVEAT}",
-        COMMAND_TIMEOUT_S),
-    "fiberlink": KeywordSpec(
-        "bool", f"Card's fiber link register (channel and lane up). {CARD_CAVEAT}",
-        COMMAND_TIMEOUT_S),
-    "highvoltage": KeywordSpec(
-        "bool", f"Card's high-voltage flag. {CARD_CAVEAT}", COMMAND_TIMEOUT_S),
-    # Reports
-    "mirrorstate": KeywordSpec(
-        "string", "off (not open), zeroed (every actuator at 0 V), holding (a shape is on the "
-        "mirror), unconfirmed (after an unclean stop, until held is written) or released (the "
-        "fast control has it, until takeover)."),
-    "lastcommand": KeywordSpec(
-        "string", "What the daemon last sent, with how many values were clipped; poke, "
-        "zernike and pattern end 'on <bias>'. Empty after connect until the first command."),
-    "lastcommandtime": KeywordSpec(
-        "string", "When the last command was sent, ISO 8601 UTC; empty until the first "
-        "command."),
-    "commandrange": KeywordSpec(
-        "string", "Lowest and highest actuator value now, as 'min,max', normalized."),
-    "atlimit": KeywordSpec(
-        "int", "How many actuators sit at a soft limit (minimum or maximum)."),
-    "neighborstep": KeywordSpec(
-        "float", "Largest difference between grid neighbors now, normalized; the guard "
-        "refuses commands over maxneighborstep."),
-    "volts": KeywordSpec(
-        "string", "Lowest and highest actuator voltage now, as 'min,max' in V: commandrange "
-        "times vlim."),
-    # Humidity interlock
-    "humidity": KeywordSpec(
-        "float", "Relative humidity at the mirror; reading it fails until a sensor is fitted.",
-        units="%"),
-    "humidityinterlock": KeywordSpec(
-        "string", "Humidity interlock state; once a sensor is fitted, humidity at the limit "
-        "zeroes the mirror."),
     # Handoff
-    "release": _write("Hand the mirror to the fast control by handoffroute. Every command is "
-                      "then refused, even after a restart, until takeover."),
+    "release": _write("Hand the mirror to the fast control (handoff.route in the daemon "
+                      "config). Every command is then refused, even after a restart, until "
+                      "takeover."),
     "takeover": KeywordSpec(
         "trigger", "Take the mirror back from the fast control: open it again without "
         "sending anything. Write 1.", CONNECT_TIMEOUT_S),
-    "handoffroute": KeywordSpec(
-        "string", "How release hands over, from handoff.route: close (ramp to zero and close "
-        "the card) works; shared and close_no_zero are not built yet; undecided refuses "
-        "release."),
 })
 
 

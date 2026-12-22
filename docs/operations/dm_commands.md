@@ -10,7 +10,7 @@ Run everything on hesperus as `hespy`. Keep `sight logs sg_dm -f` open in a seco
 ```bash
 who                               # nobody else on the mirror
 sight status sg_dm                # active, enabled
-libby show sg.dm.status           # should read zeroed
+libby show sg.dm.mirrorstate      # should read zeroed
 libby modify sg.dm.zernike 2,0.3  # check the spot moves
 libby modify sg.dm.zero 1
 ```
@@ -21,8 +21,8 @@ sight status
 libby list sg.dm.%
 libby show sg.dm.status
 libby describe sg.dm.zernike
-libby modify sg.dm.flatten 1
-libby show sg.dm.status  # holding ... flat inst
+libby modify sg.dm.flat inst
+libby show sg.dm.status  # holding, lastcommand flat inst
 ```
 
 **Act 2: steering**
@@ -45,7 +45,7 @@ libby modify sg.dm.zernike 4,-0.3
 libby modify sg.dm.zernike 4,0.1
 libby modify sg.dm.zernike 5,0.3
 libby modify sg.dm.zernike "2,0.2;3,-0.2;4,-0.15"
-libby show sg.dm.lastcommand
+libby show sg.dm.status
 ```
 
 **Act 4: single actuators and patterns**
@@ -56,7 +56,7 @@ libby modify sg.dm.pattern '{"name": "letter_f", "amplitude": 0.14}'
 libby modify sg.dm.pattern '{"name": "crosshair", "amplitude": 0.14}'
 libby show sg.dm.status
 libby modify sg.dm.bias inst
-libby modify sg.dm.flatten 1
+libby modify sg.dm.flat inst
 ```
 
 **Act 5: motion over time**
@@ -80,14 +80,14 @@ libby modify sg.dm.saveshape '{"name": "demo_dec17", "note": "demo shape"}'
 libby modify sg.dm.zero 1
 libby modify sg.dm.shape demo_dec17
 sight restart sg_dm
-libby show sg.dm.status  # zeroed (wait ~5 s if it times out)
+libby show sg.dm.mirrorstate  # zeroed (wait ~5 s if it times out)
 libby modify sg.dm.restore 1
 ```
 
 **Act 8 (optional): hand over to the real-time loop**
 ```bash
 libby modify sg.dm.release 1
-libby modify sg.dm.flatten 1  # refused: released
+libby modify sg.dm.flat inst  # refused: released
 libby modify sg.dm.takeover 1
 libby show sg.dm.mirrorstate
 ```
@@ -105,12 +105,9 @@ You can experiment freely. Every shape is checked before it moves: if any two ne
 ### Looking (nothing moves)
 | Command | What it tells you |
 |---|---|
-| `libby show sg.dm.status` | State, value range, largest neighbor step and last command, in one line |
-| `libby show sg.dm.lastcommand` | What was last sent, and how many values were clipped |
 | `libby show sg.dm.mirrorstate` | `zeroed`, `holding`, `released`, `unconfirmed` or `off` |
-| `libby show sg.dm.commandrange` | Lowest and highest value on the mirror (0 to 1) |
-| `libby show sg.dm.volts` | The same range in volts (1 = 248 V) |
-| `libby show sg.dm.neighborstep` | Largest neighbor difference now (the limit is 0.15) |
+| `libby show sg.dm.status` | State, value range (0 to 1 and volts), largest neighbor step (the limit is 0.15), and the last command with how many values were clipped |
+| `libby show sg.dm.settings` | Soft limits, guard, ramp step, `vlim` and the default flat |
 | `libby show sg.dm.flats` | Flat names you can load |
 | `libby show sg.dm.shapes` | Saved shape names |
 | `libby show sg.dm.routinestatus` | Whether a routine is running and its progress |
@@ -120,8 +117,8 @@ You can experiment freely. Every shape is checked before it moves: if any two ne
 ### Whole-mirror shapes
 | Command | What it does |
 |---|---|
-| `libby modify sg.dm.zero 1` | Ramps every actuator to 0 V. This is the safe "stop" |
-| `libby modify sg.dm.flatten 1` | Ramps to the instrument flat (`inst`) |
+| `libby modify sg.dm.zero 1` | Ramps every actuator to 0 V, the safe state. This is the "stop" |
+| `libby modify sg.dm.flat inst` | Ramps to the instrument flat |
 | `libby modify sg.dm.flat <name>` | Loads a flat from `flats`. `bmc_basic` is refused on purpose |
 | `libby modify sg.dm.shape <name>` | Loads a saved shape, or a file at an absolute path under `/var/lib/sight/dm/files/` |
 | `libby modify sg.dm.restore 1` | Brings back the shape held when the daemon last stopped |
@@ -138,7 +135,6 @@ You can experiment freely. Every shape is checked before it moves: if any two ne
 | `libby modify sg.dm.poke 309,0.1` | Raises one actuator (0 to 647) above the base; the others sit at the base |
 | `libby modify sg.dm.poke "309,0.1;310,-0.05"` | Several actuators at once |
 | `libby modify sg.dm.pattern '{"name": "letter_f", "amplitude": 0.1}'` | A pattern: `grid`, `rows`, `columns`, `crosshair`, `letter_f` or `edge`. `grid`, `rows` and `columns` also need `"parameters"`: see the `grid` line under Things to try |
-| `libby modify sg.dm.actuator '{"index": 309, "value": 0.4}'` | Sets one actuator to an absolute value and leaves the rest unchanged |
 
 Amplitudes for Zernike terms 2 to 8 are peak-to-valley, where 1 is the full range. On `inst`, tip and tilt are clean up to about 0.5 (recheck before using that). On the zero base, patterns pass at 0.14. On `inst`, patterns that reach the edge only pass at about 0.01.
 
@@ -161,7 +157,7 @@ Any other command also stops a running routine, leaving the mirror wherever the 
 
 ### Things to try on your own
 ```bash
-libby modify sg.dm.flatten 1
+libby modify sg.dm.flat inst
 # tip in growing steps
 for a in 0.1 0.2 0.3 0.4; do libby modify sg.dm.zernike 2,$a; sleep 1; done
 libby modify sg.dm.zernike 6,0.3  # the other astigmatism

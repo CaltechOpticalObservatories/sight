@@ -4,6 +4,7 @@ import logging
 import math
 import pathlib
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from types import ModuleType
 from typing import Any
 
@@ -16,6 +17,7 @@ from dm_keywords import KEYWORDS
 from dm_shapes import PATTERNS, ROUTINES
 from fake_bmc import SIGHT_CONFIG, FakeBmcDm, ltest_output, write_ltest
 from keyword_client import Started, get, keywords, put, wait_for
+from libby.expression import parse_comparison
 
 INST = DMConfig.load(SIGHT_CONFIG)
 SHIPPED_CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sg" / "sg_dm.yaml"
@@ -32,6 +34,10 @@ def _flat(name: str) -> np.ndarray:
     return INST.actuator_map.to_vector(INST.flats[name])
 
 
+def _last_command(keyword: dict[str, Any]) -> str:
+    return str(get(keyword["status"])["lastcommand"])
+
+
 def _assert_ramped(sent: list[list[float]], start: np.ndarray, target: np.ndarray) -> None:
     """The commands step from start to target, no actuator moving more than STEP at once."""
     count = max(1, math.ceil(float(np.max(np.abs(target - start))) / STEP - 1e-9))
@@ -46,10 +52,11 @@ def test_connect_sends_nothing(started: Started) -> None:
     assert get(keyword["isconnected"]) is True
     assert not _sdk().sent
     assert get(keyword["mirrorstate"]) == "zeroed"
-    assert get(keyword["commandrange"]) == "0.0000,0.0000"
-    assert get(keyword["lastcommand"]) == ""
-    assert get(keyword["status"]).startswith("zeroed: 0.0000,0.0000")
-    assert get(keyword["held"]) == "confirmed"
+    assert get(keyword["status"]) == {
+        "state": "zeroed", "min": 0.0, "max": 0.0, "minvolts": 0.0, "maxvolts": 0.0,
+        "neighborstep": 0.0, "atlimit": 0, "lastcommand": "", "lastcommandtime": "",
+        "clipped": 0}
+    assert get(keyword["held"]) == "none"
     assert "nothing to confirm" in put(keyword["held"], "saved")["error"]
 
 
@@ -62,23 +69,22 @@ def test_shipped_config_starts(make_daemon: Callable[[dict[str, Any]], Any],
                           "history_dir": str(tmp_path / "history")})
     daemon.on_start()
     keyword = keywords(daemon)
-    assert get(keyword["configname"]) == "Sight DM" and get(keyword["isconnected"]) is True
-    assert (get(keyword["maxneighborstep"]), get(keyword["rampstep"])) == (0.15, STEP)
+    assert get(keyword["isconnected"]) is True
+    settings = get(keyword["settings"])
+    assert (settings["maxneighborstep"], settings["rampstep"]) == (0.15, STEP)
     assert daemon.limits.dwell_s == 0.01
     daemon.on_stop()
 
 
-def test_identity_and_limits(started: Started) -> None:
-    """Identity and limits come from the driver config and the daemon's guard and ramp."""
+def test_identity_and_settings(started: Started) -> None:
+    """Identity and settings come from the driver config and the daemon's guard and ramp."""
     _daemon, keyword = started
     assert get(keyword["serialnumber"]) == "30CW009#052"
-    assert get(keyword["configname"]) == "Sight DM"
-    assert get(keyword["actuators"]) == 648
-    assert get(keyword["vlim"]) == 248.0
-    assert (get(keyword["minimum"]), get(keyword["maximum"])) == (0.0, 0.98)
-    assert (get(keyword["maxneighborstep"]), get(keyword["rampstep"])) == (0.15, STEP)
+    assert get(keyword["settings"]) == {
+        "name": "Sight DM", "serialnumber": "30CW009#052", "actuators": 648, "vlim": 248.0,
+        "minimum": 0.0, "maximum": 0.98, "maxneighborstep": 0.15, "rampstep": STEP,
+        "defaultflat": "inst"}
     assert get(keyword["flats"]).split(";") == sorted(INST.flats)
-    assert get(keyword["defaultflat"]) == "inst"
 
 
 def test_every_keyword_says_what_it_takes(started: Started, tmp_path: pathlib.Path) -> None:
@@ -96,17 +102,73 @@ def test_every_keyword_says_what_it_takes(started: Started, tmp_path: pathlib.Pa
     assert set(described) - {"lasterror", "uptime"} == set(KEYWORDS)
 
 
-def test_flatten_ramps_to_the_default_flat(started: Started, tmp_path: pathlib.Path) -> None:
-    """flatten ramps from zero to inst; reports and history follow."""
+REPORTS = ("status", "settings", "cardstatus")
+
+
+def _readbacks(keyword: dict[str, Any]) -> dict[str, Any]:
+    """Every keyword that reads now, by name; triggers and refused reads are left out."""
+    replies = {name: item.handle({}) for name, item in keyword.items()
+               if KEYWORDS.get(name, None) is None or KEYWORDS[name].kind != "trigger"}
+    return {name: reply["value"] for name, reply in replies.items() if reply["ok"]}
+
+
+def test_readbacks_are_plain_json(started: Started) -> None:
+    """Scripts get every readback through JSON: no numpy types, NaN or tuples, in any state."""
     _daemon, keyword = started
-    assert put(keyword["flatten"], True)["ok"]
+    for step in ({}, {"flat": "inst"}, {"isconnected": False}):
+        for name, value in step.items():
+            assert put(keyword[name], value)["ok"]
+        for name, value in _readbacks(keyword).items():
+            assert json.loads(json.dumps(value, allow_nan=False)) == value, name
+
+
+def test_reports_have_their_declared_fields_and_are_read_only(started: Started) -> None:
+    """status and settings always carry exactly the fields describe lists, so a script can
+    index them without checking (cardstatus is checked with the card), and no report takes
+    a write."""
+    _daemon, keyword = started
+    declared = {name: set(KEYWORDS[name].fields or {}) for name in REPORTS}
+    for step in ({}, {"flat": "inst"}, {"isconnected": False}):
+        for name, value in step.items():
+            assert put(keyword[name], value)["ok"]
+        values = _readbacks(keyword)
+        for name in REPORTS:
+            if name in values:
+                assert set(values[name]) == declared[name], name
+    for name in REPORTS:
+        assert not put(keyword[name], {})["ok"], name
+
+
+def test_waitfor_reads_the_scalar_states(started: Started) -> None:
+    """libby waitfor compares one keyword with one literal; the states scripts wait on are
+    scalars it can compare."""
+    _daemon, keyword = started
+
+    def holds(expression: str) -> bool:
+        comparison = parse_comparison(expression)
+        return comparison.evaluate(get(keyword[comparison.address.rsplit(".", 1)[-1]]))
+
+    assert holds("$sg.dm.isconnected == true") and holds("$sg.dm.held == none")
+    assert holds("$sg.dm.mirrorstate == zeroed") and holds("$sg.dm.routinestatus == idle")
+    assert put(keyword["flat"], "inst")["ok"]
+    assert holds("$sg.dm.mirrorstate == holding") and holds("$sg.dm.flat == inst")
+
+
+def test_flat_ramps_from_zero(started: Started, tmp_path: pathlib.Path) -> None:
+    """flat ramps from zero to inst; status and history follow."""
+    _daemon, keyword = started
+    assert put(keyword["flat"], "inst")["ok"]
     inst = _flat("inst")
     _assert_ramped(_sdk().sent, np.zeros(648), inst)
     assert get(keyword["mirrorstate"]) == "holding"
     assert get(keyword["flat"]) == "inst"
-    assert get(keyword["lastcommand"]) == "flat inst"
-    assert get(keyword["lastcommandtime"])
-    assert get(keyword["volts"]) == ",".join(f"{v * 248:.4f}" for v in (inst.min(), inst.max()))
+    status = get(keyword["status"])
+    assert (status["state"], status["atlimit"], status["clipped"]) == ("holding", 0, 0)
+    assert (status["min"], status["max"]) == (round(inst.min(), 4), round(inst.max(), 4))
+    assert status["maxvolts"] == round(inst.max() * 248, 1)
+    assert 0.1 < status["neighborstep"] < 0.15
+    assert status["lastcommand"] == "flat inst"
+    assert datetime.fromisoformat(status["lastcommandtime"]).tzinfo == UTC
     (history,) = (tmp_path / "history").glob("commands_*.jsonl")
     (entry,) = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines()]
     assert entry["description"] == "flat inst" and entry["clipped"] == 0
@@ -128,7 +190,7 @@ def test_flat_by_name_ramps_from_the_current_shape(started: Started) -> None:
 
 
 @pytest.mark.parametrize(("name", "error"), [
-    ("bmc_basic", "exceeds maxneighborstep"),
+    ("bmc_basic", "exceeds the guard's"),
     ("nonesuch", "no flat 'nonesuch'"),
 ])
 def test_refused_flat_sends_nothing(started: Started, name: str, error: str,
@@ -164,7 +226,9 @@ def test_after_a_crash_commands_wait_for_held(crashed: Started) -> None:
     for name, value in (("restore", True), ("zero", True), ("saveshape", {"name": "crash"})):
         reply = put(keyword[name], value)
         assert not reply["ok"] and "held saved" in reply["error"], (name, reply)
-    assert not keyword["commandrange"].handle({})["ok"]
+    assert not keyword["command"].handle({})["ok"]
+    status = get(keyword["status"])
+    assert status["state"] == "unconfirmed" and status["min"] is None
     assert not put(keyword["held"], "maybe")["ok"] and not _sdk().sent
 
 
@@ -176,7 +240,7 @@ def test_held_then_restore(crashed: Started, tmp_path: pathlib.Path, held: str, 
     _daemon, keyword = crashed
     assert put(keyword["held"], held)["ok"]
     np.testing.assert_allclose(_sdk().sent, [np.zeros(648)] * sent)
-    assert get(keyword["mirrorstate"]) == state and get(keyword["held"]) == "confirmed"
+    assert get(keyword["mirrorstate"]) == state and get(keyword["held"]) == held
     assert _history_descriptions(tmp_path) == [f"held {held}"]
     assert put(keyword["restore"], True)["ok"]
     _assert_ramped(_sdk().sent[sent:], _flat("inst") if held == "saved" else np.zeros(648),
@@ -202,7 +266,7 @@ def test_restore_after_a_clean_close(started: Started) -> None:
     _daemon, keyword = started
     reply = put(keyword["restore"], True)
     assert not reply["ok"] and "nothing to restore" in reply["error"]
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     for zero_first in (False, True):
         if zero_first:
             assert put(keyword["zero"], True)["ok"]
@@ -211,21 +275,23 @@ def test_restore_after_a_clean_close(started: Started) -> None:
         assert get(keyword["mirrorstate"]) == "zeroed"
         assert put(keyword["restore"], True)["ok"]
         _assert_ramped(FakeBmcDm.instances[-1].sent, np.zeros(648), _flat("inst"))
-        assert get(keyword["lastcommand"]) == "restore"
+        assert _last_command(keyword) == "restore"
 
 
 def test_disconnect_ramps_to_zero_then_closes(started: Started) -> None:
     """isconnected false ramps down, closes once, and nothing reaches the SDK afterwards."""
     _daemon, keyword = started
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     before = len(_sdk().sent)
     assert put(keyword["isconnected"], False)["ok"]
     _assert_ramped(_sdk().sent[before:], _flat("inst"), np.zeros(648))
     assert _sdk().close_count == 1
     assert get(keyword["mirrorstate"]) == "off"
-    assert get(keyword["status"]) == "off: not connected"
-    for name in ("flatten", "zero", "restore", "safe"):
+    status = get(keyword["status"])
+    assert status["state"] == "off" and status["neighborstep"] is None
+    for name in ("zero", "restore"):
         assert not put(keyword[name], True)["ok"], name
+    assert not put(keyword["flat"], "inst")["ok"]
     assert _sdk().calls_after_close == 0
     assert put(keyword["isconnected"], True)["ok"]
     assert len(FakeBmcDm.instances) == 2 and get(keyword["mirrorstate"]) == "zeroed"
@@ -237,7 +303,7 @@ def test_stop_ramps_to_zero_and_closes(make_daemon: Callable[[dict[str, Any]], A
     daemon = make_daemon(dm_config)
     daemon.on_start()
     keyword = keywords(daemon)
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     daemon.on_stop()
     assert _sdk().sent[-1] == [0.0] * 648 and _sdk().close_count == 1
     daemon.on_stop()
@@ -249,7 +315,7 @@ def test_missing_card_starts_disconnected(started_without_card: Started,
     """Without the card the daemon starts disconnected and connects once it appears."""
     _daemon, keyword = started_without_card
     assert get(keyword["isconnected"]) is False
-    assert not keyword["commandrange"].handle({})["ok"]
+    assert not keyword["command"].handle({})["ok"]
     (cards / "bmc_mdrv0").touch()
     assert put(keyword["isconnected"], True)["ok"]
     assert get(keyword["mirrorstate"]) == "zeroed"
@@ -302,14 +368,6 @@ def test_driver_logs_only_into_the_daemon_log(make_daemon: Callable[[dict[str, A
     assert not list(working.iterdir())
 
 
-def test_humidity_interlock_placeholder(started: Started) -> None:
-    """With no sensor, humidity cannot be read and the interlock says it is not enforced."""
-    _daemon, keyword = started
-    reply = keyword["humidity"].handle({})
-    assert not reply["ok"] and "no humidity sensor" in reply["error"]
-    assert get(keyword["humidityinterlock"]) == "not enforced: no sensor"
-
-
 GRID = {"name": "grid", "amplitude": 0.1, "parameters": {"row": 0, "column": 0, "spacing": 4}}
 
 
@@ -329,6 +387,15 @@ def test_command_values_and_surface(started: Started, tmp_path: pathlib.Path) ->
     assert notes == ["half flat", ""]
 
 
+def test_status_counts_clipped_values(started: Started) -> None:
+    """Values over the upper soft limit are clipped to it, and status counts them."""
+    _daemon, keyword = started
+    assert put(keyword["command"], {"values": [0.99] * 648})["ok"]
+    status = get(keyword["status"])
+    assert (status["max"], status["maxvolts"]) == (0.98, 243.0)
+    assert (status["atlimit"], status["clipped"]) == (648, 648)
+
+
 @pytest.mark.parametrize(("value", "error"), [
     ({}, "values"),
     ({"values": [0.0] * 647}, "values must be 648 or (28, 28), got shape (647,)"),
@@ -341,22 +408,6 @@ def test_command_refusals(started: Started, value: dict[str, Any], error: str) -
     reply = put(keyword["command"], value)
     assert not reply["ok"] and error in reply["error"], reply
     assert not _sdk().sent
-
-
-def test_actuator_moves_one_and_keeps_the_rest(started: Started) -> None:
-    """actuator changes one value of the shape held; a sharp one is refused by the guard."""
-    _daemon, keyword = started
-    assert put(keyword["flatten"], True)["ok"]
-    inst, before = _flat("inst"), len(_sdk().sent)
-    assert put(keyword["actuator"], {"index": 309, "value": inst[309] + 0.05})["ok"]
-    (sent,) = _sdk().sent[before:]
-    assert np.flatnonzero(np.asarray(sent) != inst).tolist() == [309]
-    assert get(keyword["lastcommand"]) == f"actuator 309 to {inst[309] + 0.05:.4f}"
-    for value, error in (({"index": 648, "value": 0.1}, "actuator 648 is not 0 to 647"),
-                         ({"index": 309, "value": 0.9}, "exceeds maxneighborstep")):
-        reply = put(keyword["actuator"], value)
-        assert not reply["ok"] and error in reply["error"], reply
-    assert len(_sdk().sent) == before + 1
 
 
 @pytest.fixture(name="piston_zernikes")
@@ -382,14 +433,14 @@ def test_bias_commands(started: Started, name: str, value: Any, bias: str,
     assert put(keyword[name], value)["ok"]
     np.testing.assert_allclose(_sdk().sent[-1], (_flat("inst") if bias == "inst" else 0.0)
                                + added())
-    assert get(keyword["lastcommand"]).startswith(name)
-    assert get(keyword["lastcommand"]).endswith(f" on {bias}")
+    assert _last_command(keyword).startswith(name)
+    assert _last_command(keyword).endswith(f" on {bias}")
 
 
 @pytest.mark.parametrize(("name", "value", "error"), [
     ("bias", "nonesuch", "bias must be 'zero' or a flat"),
-    ("poke", "309,0.5", "exceeds maxneighborstep"),
-    ("pattern", {"name": "letter_f", "amplitude": 0.2}, "exceeds maxneighborstep"),
+    ("poke", "309,0.5", "exceeds the guard's"),
+    ("pattern", {"name": "letter_f", "amplitude": 0.2}, "exceeds the guard's"),
     ("pattern", {"name": "edge", "amplitude": 0.1, "parameters": [1]}, "must be a dict"),
 ])
 def test_bias_command_refusals(started: Started, name: str, value: Any, error: str) -> None:
@@ -403,7 +454,7 @@ def test_bias_command_refusals(started: Started, name: str, value: Any, error: s
 def test_saveshape_then_apply_it_by_name(started: Started, tmp_path: pathlib.Path) -> None:
     """A saved shape lands in the state folder with its sidecar and applies by name."""
     _daemon, keyword = started
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     assert put(keyword["saveshape"], {"name": "inst_copy", "note": "test"})["ok"]
     saved = tmp_path / "state" / "shapes"
     np.testing.assert_allclose(np.load(saved / "inst_copy.npy"), INST.flats["inst"])
@@ -454,7 +505,7 @@ def test_routine_runs_and_ends_on_the_bias(started: Started, tmp_path: pathlib.P
     """flash_edge runs in the background, ends back on the bias, and the history has only
     its start and end."""
     _daemon, keyword = started
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     flash = {"name": "flash_edge", "parameters": {"iterations": 2, "pause_s": 0.0}}
     assert put(keyword["routine"], flash)["ok"]
     wait_for(lambda: get(keyword["routinestatus"]) == "done flash_edge", "the routine")
@@ -508,10 +559,14 @@ def test_card_status_only_while_disconnected(make_daemon: Callable[[dict[str, An
     reply = keyword["cardstatus"].handle({})
     assert not reply["ok"] and "only while disconnected" in reply["error"]
     assert put(keyword["isconnected"], False)["ok"]
-    assert get(keyword["cardstatus"]).startswith("ok: hardware v2000_6.0, fiber 0x00000018")
-    assert get(keyword["fiberlink"]) is True and get(keyword["highvoltage"]) is True
+    card = get(keyword["cardstatus"])
+    assert set(card) == set(KEYWORDS["cardstatus"].fields or {})
+    assert json.loads(json.dumps(card)) == card
+    assert card["ok"] and card["hardware"] == "v2000_6.0"
+    assert card["fiber"] == {"value": "0x00000018", "set": ["channel_up", "lane_up"]}
     write_ltest(tmp_path, ltest_output(fiber=0b100, hv=0))
-    assert get(keyword["fiberlink"]) is False and get(keyword["highvoltage"]) is False
+    card = get(keyword["cardstatus"])
+    assert card["fiber"]["set"] == ["loss_of_light"] and card["hv"]["set"] == []
     daemon.on_stop()
 
 
@@ -529,21 +584,21 @@ def test_release_zeroes_closes_and_refuses_everything(closing: Started,
                                                       tmp_path: pathlib.Path) -> None:
     """release ramps to zero and closes; while released nothing reaches the mirror or card."""
     _daemon, keyword = closing
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     before = len(_sdk().sent)
     assert put(keyword["release"], True)["ok"]
     _assert_ramped(_sdk().sent[before:], _flat("inst"), np.zeros(648))
     assert _sdk().close_count == 1
     assert get(keyword["mirrorstate"]) == "released" and get(keyword["isconnected"]) is False
-    assert get(keyword["status"]).startswith("released:")
+    assert get(keyword["status"])["state"] == "released"
+    assert get(keyword["status"])["lastcommand"] == "release: zero"
     assert _history_descriptions(tmp_path)[-1] == "release: zero"
-    assert get(keyword["lastcommand"]) == "release: zero"
-    for name, value in (("safe", True), ("flatten", True), ("zero", True), ("restore", True),
+    for name, value in (("flat", "inst"), ("zero", True), ("restore", True),
                         ("isconnected", True), ("poke", "309,0.05"),
                         ("routine", {"name": "flash_edge"})):
         reply = put(keyword[name], value)
         assert not reply["ok"] and "released" in reply["error"], (name, reply)
-    for name in ("command", "commandrange", "cardstatus"):
+    for name in ("command", "cardstatus"):
         assert not keyword[name].handle({})["ok"], name
     assert not put(keyword["release"], True)["ok"]
     assert put(keyword["isconnected"], False)["ok"]
@@ -564,14 +619,14 @@ def test_takeover_reads_only(closing: Started, cards: pathlib.Path,
     assert get(keyword["mirrorstate"]) == "zeroed" and not FakeBmcDm.instances[-1].sent
     assert _history_descriptions(tmp_path)[-1] == "takeover"
     assert not put(keyword["takeover"], True)["ok"]
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
 
 
 def test_release_after_a_disconnect_in_between(closing: Started,
                                                monkeypatch: pytest.MonkeyPatch) -> None:
     """A client disconnecting while release waits on the routine runner still ends released."""
     daemon, keyword = closing
-    assert put(keyword["flatten"], True)["ok"]
+    assert put(keyword["flat"], "inst")["ok"]
     # The other client's disconnect lands while release is stopping routines
     monkeypatch.setattr(daemon, "_stop_routine",
                         lambda _why, return_to_bias=False: daemon.dm.disconnect())

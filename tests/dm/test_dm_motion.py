@@ -49,7 +49,7 @@ def test_check_clips_then_guards() -> None:
 
 
 @pytest.mark.parametrize(("vector", "message"), [
-    (_poke(0.2), "exceeds maxneighborstep 0.15"),
+    (_poke(0.2), "exceeds the guard's 0.15"),
     (np.where(np.arange(648) == 3, np.nan, 0.0), "NaN"),
 ])
 def test_check_refuses(vector: FloatArray, message: str) -> None:

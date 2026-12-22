@@ -25,8 +25,8 @@ ramp:
 card:
   ltest: /opt/Boston Micromachines/sys/bin/bmc_ltest  # run with -b 0 -i only, which reads
   timeout_s: 10.0
-  # cardstatus, fiberlink and highvoltage run bmc_ltest -i, refused while the daemon holds
-  # the card until bring-up shows that is safe beside an open SDK
+  # cardstatus runs bmc_ltest -i, refused while the daemon holds the card until bring-up
+  # shows that is safe beside an open SDK
   status_while_connected: false
 
 handoff:

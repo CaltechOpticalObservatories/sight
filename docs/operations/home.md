@@ -41,7 +41,7 @@ power-on under 3 minutes.
 :link: dm
 :link-type: doc
 
-Check the daemon, switch the driver box on, flatten, align with Zernikes, save the shape.
+Check the daemon, switch the driver box on, load the flat, align with Zernikes, save the shape.
 :::
 
 :::{grid-item-card} 4. End of day
@@ -90,7 +90,8 @@ Flats, Zernikes, pokes, patterns, routines, saving shapes and handing over.
 | Load a mirror shape from a file | [A shape from a file](dm.md#a-shape-from-a-file) |
 | Know what a mirror keyword takes | {doc}`dm_keywords` |
 | Know what a camera keyword does | [Camera keywords](wfs.md#keywords) |
-| Read the mirror's `status` line | [Reading the status line](dm_keywords.md#reading-the-status-line) |
+| Read the mirror's `status` | [Reading `status`](dm_keywords.md#reading-status) |
+| Script the mirror (wait on a state, read fields) | [Scripts](dm_keywords.md#scripts) |
 | Hand the camera or mirror to another program | [Camera](wfs.md#handing-the-camera-to-another-program), [mirror](dm.md#handing-the-mirror-to-the-rtc) |
 | Switch an outlet | {doc}`power` |
 | End the day | [At the end of the day](startup.md#at-the-end-of-the-day) |

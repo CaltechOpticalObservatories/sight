@@ -74,7 +74,7 @@ def check(actuator_map: ActuatorMap, vector: FloatArray, soft_limits: tuple[floa
     clipped = np.clip(vector, *soft_limits)
     step = max_neighbor_step(actuator_map, clipped)
     if step > limits.max_neighbor_step:
-        raise ValueError(f"largest neighbor step {step:.3f} exceeds maxneighborstep "
+        raise ValueError(f"largest neighbor step {step:.3f} exceeds the guard's "
                          f"{limits.max_neighbor_step}; nothing sent")
     return Checked(clipped, int(np.count_nonzero(clipped != vector)), step)
 

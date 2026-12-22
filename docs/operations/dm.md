@@ -15,7 +15,8 @@ throw the mirror to a large shape:
 - **Ramp:** every change goes out in steps of at most 0.05 per actuator, 10 ms apart.
 - **Stop:** stopping or restarting the daemon ramps the mirror to zero first.
 
-**Units.** Commands are 0 to 1, where 0 is 0 V and 1 is `vlim` (248 V). Every command
+**Units.** Commands are 0 to 1, where 0 is 0 V and 1 is 248 V. Zero (every actuator at
+0 V) is the safe state. Every command
 replaces the whole shape. `zernike`, `poke` and `pattern` add to the **bias**, which is the
 `inst` flat unless you change it.
 
@@ -31,16 +32,17 @@ Every command on one page, ready to copy: {doc}`dm_commands`.
 ### 1. Check the daemon
 
 ```bash
-who                      # agree with anyone else logged in
-sight status sg_dm       # active, enabled
-libby show sg.dm.status  # zeroed: 0.0000,0.0000, ...
+who                           # agree with anyone else logged in
+sight status sg_dm            # active, enabled
+libby show sg.dm.mirrorstate  # zeroed
+libby show sg.dm.status       # range, neighbor step and last command
 ```
 
-`status` is one line: the state, then the lowest and highest actuator value (normalized:
-`0.2066,0.3757` is 51 V to 93 V), the largest neighbor step (refused above 0.15) and the
-last command. {doc}`dm_keywords` has the full key.
+`status` gives the details: the lowest and highest actuator value (`min`, `max`, and in
+volts), the largest neighbor step (refused above 0.15) and the last command.
+{doc}`dm_keywords` explains every field.
 
-| `status` starts with | Do this |
+| `mirrorstate` | Do this |
 |---|---|
 | `zeroed` | Ready. Go on |
 | `holding` | Someone left a shape on the mirror. Ask them, then `zero 1` or carry on from it |
@@ -63,14 +65,14 @@ Use the front-panel switch on BMC's driver box. It is not on a PDU outlet, and t
 software switch for the high voltage. The daemon holds the mirror at zero, so the mirror
 starts flat at 0 V.
 
-`fiberlink`, `highvoltage` and `cardstatus` cannot tell you whether the box is on: with the
-box off they have still read "link up, HV on". The pupil camera is the check.
+`cardstatus` cannot tell you whether the box is on: with the box off it has still read
+"link up, HV on". The pupil camera is the check.
 
 ### 3. Apply the flat and check it moves
 
 ```bash
-libby modify sg.dm.flatten 1  # ramp to the inst flat, about 12 steps
-libby show sg.dm.status       # holding: ... last command flat inst
+libby modify sg.dm.flat inst  # ramp to the inst flat, about 12 steps
+libby show sg.dm.status  # "state": "holding", ... "lastcommand": "flat inst"
 ```
 
 The pupil should change smoothly. If nothing changes on the camera, the box is probably off.
@@ -110,7 +112,8 @@ peak-to-valley in command units: 0.02 is about 5 V.
 libby modify sg.dm.zernike 4,0.02            # focus
 libby modify sg.dm.zernike "4,0.02;2,-0.01"  # focus and tip together
 libby modify sg.dm.zernike "4,0.025;2,-0.01;5,0.005"
-libby show sg.dm.lastcommand
+# lastcommand: zernike 4,0.025;2,-0.01;5,0.005 on inst
+libby show sg.dm.status
 ```
 
 **Each `zernike` replaces the last one; terms do not add up.** To change one term, send all
@@ -142,8 +145,6 @@ A saved shape is the whole mirror, bias included. Names cannot be reused; add th
 ```bash
 libby modify sg.dm.poke "309,0.05"  # one actuator on the bias
 libby modify sg.dm.poke "309,0.05;310,-0.03"  # several
-# set one, keep the rest
-libby modify sg.dm.actuator '{"index": 309, "value": 0.4}'
 libby modify sg.dm.pattern '{"name": "letter_f", "amplitude": 0.1}'
 # edge actuators flash for 12 s
 libby modify sg.dm.routine '{"name": "flash_edge"}'
@@ -171,7 +172,8 @@ path:
 # from your own machine
 scp my_shape.npy hespy@sight.caltech.edu:/var/lib/sight/dm/files/
 libby modify sg.dm.shape /var/lib/sight/dm/files/my_shape.npy
-libby show sg.dm.lastcommand  # the file, and how many values were clipped
+# lastcommand is the file; clipped counts values over the limits
+libby show sg.dm.status
 # keep it by name
 libby modify sg.dm.saveshape '{"name": "my_shape", "note": "why"}'
 ```
@@ -192,8 +194,8 @@ denied" or "not found". Use `/var/lib/sight/dm/files/`, or any folder outside `/
 ```bash
 # if worth keeping
 libby modify sg.dm.saveshape '{"name": "aligned_dec16b", "note": "end of day"}'
-libby modify sg.dm.zero 1  # ramp to 0 V
-libby show sg.dm.status    # zeroed
+libby modify sg.dm.zero 1     # ramp to 0 V
+libby show sg.dm.mirrorstate  # zeroed
 ```
 
 Then switch the driver box off at its front panel. Leave the daemon running: it holds the
@@ -214,13 +216,14 @@ If you leave a shape on overnight instead, expect the daily restart below to zer
 
 | What you see | Meaning | Do this |
 |---|---|---|
-| "largest neighbor step ... exceeds maxneighborstep" | The shape is too sharp for the guard | Smaller amplitude, or `bias zero` |
+| "largest neighbor step ... exceeds the guard's 0.15" | The shape is too sharp for the guard | Smaller amplitude, or `bias zero` |
 | "not connected" | The daemon let go of the card | `isconnected true` |
 | "released to the fast control; takeover first" | The RTC has the mirror | `takeover 1` when the RTC is done |
 | "the last session did not close cleanly" | The daemon crashed holding a shape | `held saved` or `held zero`, see [After a crash](#after-a-crash) |
 | "shape '...' exists already" on `saveshape` | Saved shapes are never overwritten | Pick a new name |
 | A command is accepted but the pupil does not change | The driver box is off, or the camera is not looking at the mirror | Check the box's front panel |
 | "request timed out", once | The daemon was restarting, or another `libby` command started at the same moment. The command may still have reached the mirror | `libby show sg.dm.status` before repeating it |
+| "request timed out" for one keyword while `status` answers | No such keyword: a typo, or a name removed in the December 2026 cleanup. libby does not answer unknown names | `libby describe sg.dm.<name>` says "unknown keyword"; `libby list sg.dm.%` lists the real ones |
 | "request timed out", every time | The daemon is not answering | `sight status sg_dm`, then `sight restart sg_dm` (ramps to zero first) |
 | The mirror is at zero and you did not zero it | The daily restart, or a reboot | `restore 1` |
 
@@ -237,18 +240,18 @@ the results to the software team. Checks 12 and 13 need someone from software pr
 
 | # | Check | Commands | Passes if |
 |---|---|---|---|
-| 1 | It moves | `flatten 1`, then `zero 1` | The pupil changes smoothly to the flat and back; nothing jumps |
+| 1 | It moves | `flat inst`, then `zero 1` | The pupil changes smoothly to the flat and back; nothing jumps |
 | 2 | One actuator | `bias zero`, then `poke 309,0.1` | One small bump near the middle of the pupil |
 | 3 | Map corners | `poke 0,0.1`, then `poke 647,0.1` | Actuator 0 lights at one edge of the pupil (grid row 0, column 9) and 647 at the opposite edge (row 27, column 18) |
 | 4 | Orientation | `pattern '{"name": "letter_f", "amplitude": 0.1}'` | An F you can read; note whether the camera shows it flipped or rotated |
-| 5 | Flat | `bias inst`, `flatten 1`, compared with `zero 1` | `inst` is flatter than zero. If it looks worse, it may need transposing: tell software |
+| 5 | Flat | `bias inst`, `flat inst`, compared with `zero 1` | `inst` is flatter than zero. If it looks worse, it may need transposing: tell software |
 | 6 | Every flat | `flat mean250`, then `mean400`, `mean500`, `mean600`, `mean700`, `quick` | Each looks flat; the higher-numbered ones are flat at a higher bias |
 | 7 | Zernikes | `zernike 4,0.02`, then `zernike 2,0.02`, `zernike 3,0.02`, each with `-0.02` too | Focus, tip and tilt appear and flip with the sign; note which way each moves on the camera |
-| 8 | Guard | `flat bmc_basic` | Refused ("largest neighbor step 0.241 exceeds maxneighborstep"); the pupil does not change |
+| 8 | Guard | `flat bmc_basic` | Refused ("largest neighbor step 0.241 exceeds the guard's 0.15"); the pupil does not change |
 | 9 | Routine | `routine '{"name": "flash_edge"}'`, then `routinestop 1` | The edge flashes; after the stop the pupil is back on `inst` |
-| 10 | Save and restore | `flatten 1`, `saveshape '{"name": "accept_test"}'`, `zero 1`, `shape accept_test` | The flat comes back |
-| 11 | Restart | `flatten 1`, `sight restart sg_dm`, then `restore 1` | The restart ramps to zero; `restore` brings the flat back |
-| 12 | Crash, box on | With software: `flatten 1`, kill the daemon with `kill -9` (it answers again after about 10 s) | Before anything else, the pupil still shows the flat and `mirrorstate` reads `unconfirmed`. Then `held saved` and `zero 1` ramp down smoothly |
+| 10 | Save and restore | `flat inst`, `saveshape '{"name": "accept_test"}'`, `zero 1`, `shape accept_test` | The flat comes back |
+| 11 | Restart | `flat inst`, `sight restart sg_dm`, then `restore 1` | The restart ramps to zero; `restore` brings the flat back |
+| 12 | Crash, box on | With software: `flat inst`, kill the daemon with `kill -9` (it answers again after about 10 s) | Before anything else, the pupil still shows the flat and `mirrorstate` reads `unconfirmed`. Then `held saved` and `zero 1` ramp down smoothly |
 | 13 | Crash, box power-cycled | With software: `bias zero`, `poke 309,0.05`, `kill -9` and within 5 s `sight stop sg_dm` (so systemd does not restart it), driver box off and on, `sight start sg_dm`, then `held zero` | After the power cycle the pupil is at zero and `mirrorstate` reads `unconfirmed`; `held zero` changes nothing you can see |
 
 ## In more detail
@@ -271,7 +274,7 @@ stateDiagram-v2
     unconfirmed --> holding: held saved
     unconfirmed --> zeroed: held zero
     zeroed --> holding: any shape command
-    holding --> zeroed: zero / safe
+    holding --> zeroed: zero
     zeroed --> off: isconnected false / sight stop
     holding --> off: ramps to zero, then closes
     zeroed --> released: release
@@ -283,18 +286,21 @@ stateDiagram-v2
 |---|---|
 | `off` | The daemon does not hold the card |
 | `zeroed` | Every actuator at 0 V |
-| `holding` | A shape is on the mirror; `lastcommand` says which |
+| `holding` | A shape is on the mirror; `status` says which |
 | `unconfirmed` | The last session crashed. Everything except `held` is refused until you say what the box holds |
 | `released` | The RTC's fast control has the mirror; the daemon leaves it alone |
 
 ### How every command is built
 
+The numbers below are in `settings`; {doc}`dm_keywords` names each field.
+
 1. **Absolute and normalized.** 0 is 0 V and 1 is `vlim` (248 V). Each command replaces the
    whole shape.
 2. **Bias.** `poke`, `zernike` and `pattern` add to `bias`: a flat name, or `zero`. It
    starts as `defaultflat` (`inst`).
-3. **Clipped** to the soft limits `minimum` and `maximum` (0.98). `lastcommand` says how
-   many values were clipped and `atlimit` how many sit at a limit now.
+3. **Clipped** to the soft limits `minimum` and `maximum` (0 and 0.98). In `status`,
+   `clipped` says how many values were clipped and `atlimit` how many sit at the upper
+   limit now.
 4. **Guarded.** If any two grid neighbors differ by more than `maxneighborstep` (0.15),
    the command is refused and nothing is sent.
 5. **Ramped** from what the mirror holds, in steps no larger than `rampstep` (0.05), with
@@ -321,15 +327,22 @@ terminal) can time out. Give each script its own name, after the subcommand:
 
 ```bash
 libby modify --self-id align_script sg.dm.zernike "4,0.02"
+libby waitfor --self-id align_script --timeout 30 '$sg.dm.mirrorstate == holding'
+libby show --self-id align_script --json sg.dm.status  # fields under "value"
 ```
+
+Wait on single values (`mirrorstate`, `held`, `flat`, `routinestatus`) and read the
+reports (`status`, `settings`, `cardstatus`) as JSON; [Scripts](dm_keywords.md#scripts)
+has the details.
 
 ### Readbacks
 
-`status` sums up the mirror in one line; `lastcommand`, `commandrange`, `volts`,
-`neighborstep` and `atlimit` give each part. BMC has no readback, so every report is what
-the daemon last sent, never a measurement. `cardstatus`, `fiberlink` and `highvoltage` read
-the PCIe card only while the daemon is disconnected, and do not show whether the driver box
-is on. The full list is on {doc}`dm_keywords`.
+`status` sums up the mirror: its state, value range in normalized units and volts,
+largest neighbor step, actuators at the limit and the last command, with when it was sent
+and how many values were clipped. BMC has no readback, so every report is what the daemon
+last sent, never a measurement. `cardstatus` reads the PCIe card only while the daemon is
+disconnected, and does not show whether the driver box is on. The full list is on
+{doc}`dm_keywords`.
 
 ### Handing the mirror to the RTC
 
@@ -343,10 +356,10 @@ libby modify sg.dm.takeover 1  # reopen the card, sending nothing
 libby show sg.dm.mirrorstate   # zeroed
 ```
 
-While released, every command, readback, `safe` and `isconnected true` is refused with
+While released, every command, readback and `isconnected true` is refused with
 "released to the fast control; takeover first". Stopping the daemon leaves the mirror
-alone, and a restarted daemon stays released. `handoffroute` reads `close`, the only route
-in use; the others wait for hardware tests.
+alone, and a restarted daemon stays released. Release closes the card (`handoff.route:
+close` in the daemon config), the only route in use; the others wait for hardware tests.
 
 For a bring-up script in `bmc_build/scripts`, stop the daemon instead
 (`sight stop sg_dm`), and start it again afterwards.
