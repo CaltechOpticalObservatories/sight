@@ -13,7 +13,9 @@ throw the mirror to a large shape:
   reason, and nothing is sent.
 - **Soft limits:** values are clipped to 0 to 0.98, and the daemon says how many.
 - **Ramp:** every change goes out in steps of at most 0.05 per actuator, 10 ms apart.
-- **Stop:** stopping or restarting the daemon ramps the mirror to zero first.
+- **Stop:** stopping or restarting the daemon leaves the mirror as it is, so nothing moves
+  without a command. The few cases that zero the mirror are listed in
+  [When the mirror goes to zero](#when-the-mirror-goes-to-zero).
 
 **Units.** Commands are 0 to 1, where 0 is 0 V and 1 is 248 V. Zero (every actuator at
 0 V) is the safe state. Every command
@@ -46,7 +48,7 @@ volts), the largest neighbor step (refused above 0.15) and the last command.
 |---|---|
 | `zeroed` | Ready. Go on |
 | `holding` | Someone left a shape on the mirror. Ask them, then `zero 1` or carry on from it |
-| `unconfirmed` | The daemon crashed last time. Answer `held` first, see [After a crash](#after-a-crash) |
+| `unconfirmed` | A stop or crash left a shape on the mirror. Answer `held` first, see [After a stop or crash](#after-a-stop-or-crash) |
 | `released` | The RTC has the mirror. `takeover 1` once it is done with it |
 | `off` | Not connected: `libby modify sg.dm.isconnected true` |
 
@@ -82,10 +84,10 @@ The pupil should change smoothly. If nothing changes on the camera, the box is p
 | You want | Command |
 |---|---|
 | A shape you saved | `shape aligned_dec16` (`libby show sg.dm.shapes` lists them) |
-| The shape held when the daemon last stopped or restarted | `restore 1` |
+| The shape held before a disconnect, a reboot or a power cycle | `restore 1` |
 | A different flat | `flat mean400` (`libby show sg.dm.flats` lists them) |
 
-`restore` is for an unplanned restart. To keep an alignment, save it by name (step 3 of
+`restore` is for a shape lost to a reboot or a power cycle. To keep an alignment, save it by name (step 3 of
 [Aligning](#aligning)).
 
 ## Aligning
@@ -201,16 +203,61 @@ libby show sg.dm.mirrorstate  # zeroed
 Then switch the driver box off at its front panel. Leave the daemon running: it holds the
 card and the mirror at zero.
 
-If you leave a shape on overnight instead, expect the daily restart below to zero it.
+If you leave a shape on overnight instead, the daily restart below leaves it on, and the
+daemon asks you to confirm it in the morning.
 
 ## When nobody is watching
 
 | Event | What happens to the mirror | Next morning |
 |---|---|---|
-| Daily system update, between about 06:00 and 07:00 UTC (22:00 to 23:00 Pacific) | It restarts the message broker, which restarts every daemon. The mirror ramps to zero and the daemon comes back `zeroed` | `restore 1` brings the shape back |
-| hesperus reboots cleanly | Same: ramp to zero, the daemon starts at boot `zeroed` | `restore 1` |
-| The daemon crashes | It cannot ramp; the box keeps the shape. systemd restarts it after 5 s, and it answers as `unconfirmed` about 10 s after the crash | Answer `held`, see [After a crash](#after-a-crash) |
+| Daily system update, between about 06:00 and 07:00 UTC (22:00 to 23:00 Pacific) | It can restart every daemon. The mirror keeps its shape, and the daemon comes back `unconfirmed` (or `zeroed` if it was at zero) | Check the pupil, then `held saved`, see [After a stop or crash](#after-a-stop-or-crash) |
+| hesperus shuts down or reboots cleanly | The mirror ramps to zero first, and the daemon starts at boot `zeroed` | `restore 1` |
+| The daemon crashes | It cannot ramp; the box keeps the shape. systemd restarts it after 5 s, and it answers as `unconfirmed` about 10 s after the crash | Answer `held`, see [After a stop or crash](#after-a-stop-or-crash) |
 | Power cut to the driver box | The mirror drops to 0 V; the daemon cannot see it | `zero 1`, then carry on |
+
+## When the mirror goes to zero
+
+The mirror moves only when you command it. It keeps its last shape through daemon stops,
+restarts, deploys, crashes, the daily update and broker or network outages. These are the
+only cases that take it to zero; the daemon log names each one.
+
+**You ask for it.** Ramped in steps of 0.05:
+
+| Command | Then |
+|---|---|
+| `zero 1` | The daemon stays connected |
+| `isconnected false` | The daemon closes the card |
+| `shutdown 1` | The daemon closes the card and stops until `sight start sg_dm` |
+| `release 1` | The daemon closes the card for the RTC's fast control |
+
+`held zero` sends one zero, but only to record that the box is already there, so nothing
+moves.
+
+**To keep the mirror safe, without a command.** Ramped:
+
+| Condition | Why |
+|---|---|
+| hesperus shuts down or reboots | Nothing watches the mirror until hesperus is back |
+| Humidity above the limit | Not built yet: no sensor is fitted. Once one is, the daemon will ramp to zero and say why |
+
+**Something has gone wrong.** These are immediate, with no ramp, because BMC's SDK
+zeroes the mirror whenever a program closes the card:
+
+| Situation | Why there is no ramp |
+|---|---|
+| The card opens but the mirror cannot be read, or has a different actuator count from the config | The driver closes the card again at once |
+| The SDK's own open fails partway | The SDK closes the card itself |
+| A ramp to zero fails during any of the cases above | The card is closed anyway |
+| `isconnected false` or `shutdown 1` while `unconfirmed`, or hesperus shutting down then | The daemon does not know the starting shape, so it cannot ramp from it |
+
+**Outside the daemon:**
+
+| Situation | Result |
+|---|---|
+| The driver box loses power or is power-cycled | The mirror drops to 0 V; the daemon cannot see it |
+| Another program opens and then closes the card (a bring-up script, or the RTC after `release`) | Its close zeroes the mirror |
+
+If the mirror is at zero and none of these happened, tell the software team.
 
 ## When something goes wrong
 
@@ -219,13 +266,13 @@ If you leave a shape on overnight instead, expect the daily restart below to zer
 | "largest neighbor step ... exceeds the guard's 0.15" | The shape is too sharp for the guard | Smaller amplitude, or `bias zero` |
 | "not connected" | The daemon let go of the card | `isconnected true` |
 | "released to the fast control; takeover first" | The RTC has the mirror | `takeover 1` when the RTC is done |
-| "the last session did not close cleanly" | The daemon crashed holding a shape | `held saved` or `held zero`, see [After a crash](#after-a-crash) |
+| "the last session left the mirror holding a shape" | A stop or crash left a shape on the mirror | `held saved` or `held zero`, see [After a stop or crash](#after-a-stop-or-crash) |
 | "shape '...' exists already" on `saveshape` | Saved shapes are never overwritten | Pick a new name |
 | A command is accepted but the pupil does not change | The driver box is off, or the camera is not looking at the mirror | Check the box's front panel |
 | "request timed out", once | The daemon was restarting, or another `libby` command started at the same moment. The command may still have reached the mirror | `libby show sg.dm.status` before repeating it |
 | "request timed out" for one keyword while `status` answers | No such keyword: a typo, or a name removed in the December 2026 cleanup. libby does not answer unknown names | `libby describe sg.dm.<name>` says "unknown keyword"; `libby list sg.dm.%` lists the real ones |
-| "request timed out", every time | The daemon is not answering | `sight status sg_dm`, then `sight restart sg_dm` (ramps to zero first) |
-| The mirror is at zero and you did not zero it | The daily restart, or a reboot | `restore 1` |
+| "request timed out", every time | The daemon is not answering | `sight status sg_dm`, then `sight restart sg_dm` (the mirror keeps its shape) |
+| The mirror is at zero and you did not zero it | A reboot, or a power cut to the driver box | `restore 1` |
 
 When reporting a problem to the software team, include the command, what it printed and the
 time; `sight logs sg_dm` has the rest.
@@ -250,7 +297,7 @@ the results to the software team. Checks 12 and 13 need someone from software pr
 | 8 | Guard | `flat bmc_basic` | Refused ("largest neighbor step 0.241 exceeds the guard's 0.15"); the pupil does not change |
 | 9 | Routine | `routine '{"name": "flash_edge"}'`, then `routinestop 1` | The edge flashes; after the stop the pupil is back on `inst` |
 | 10 | Save and restore | `flat inst`, `saveshape '{"name": "accept_test"}'`, `zero 1`, `shape accept_test` | The flat comes back |
-| 11 | Restart | `flat inst`, `sight restart sg_dm`, then `restore 1` | The restart ramps to zero; `restore` brings the flat back |
+| 11 | Restart | `flat inst`, `sight restart sg_dm`, then `held saved` | The pupil keeps the flat through the restart; `mirrorstate` reads `unconfirmed` until `held saved`, which changes nothing you can see |
 | 12 | Crash, box on | With software: `flat inst`, kill the daemon with `kill -9` (it answers again after about 10 s) | Before anything else, the pupil still shows the flat and `mirrorstate` reads `unconfirmed`. Then `held saved` and `zero 1` ramp down smoothly |
 | 13 | Crash, box power-cycled | With software: `bias zero`, `poke 309,0.05`, `kill -9` and within 5 s `sight stop sg_dm` (so systemd does not restart it), driver box off and on, `sight start sg_dm`, then `held zero` | After the power cycle the pupil is at zero and `mirrorstate` reads `unconfirmed`; `held zero` changes nothing you can see |
 
@@ -269,14 +316,14 @@ is always what the daemon last sent, never a measurement.
 stateDiagram-v2
     direction LR
     [*] --> off
-    off --> zeroed: isconnected true<br/>(clean last stop)
-    off --> unconfirmed: isconnected true<br/>(after a crash)
+    off --> zeroed: isconnected true<br/>(left at zero)
+    off --> unconfirmed: isconnected true<br/>(a stop or crash left a shape)
     unconfirmed --> holding: held saved
     unconfirmed --> zeroed: held zero
     zeroed --> holding: any shape command
     holding --> zeroed: zero
-    zeroed --> off: isconnected false / sight stop
-    holding --> off: ramps to zero, then closes
+    zeroed --> off: isconnected false
+    holding --> off: isconnected false<br/>(ramps to zero, then closes)
     zeroed --> released: release
     holding --> released: release (ramps to zero)
     released --> zeroed: takeover
@@ -287,7 +334,7 @@ stateDiagram-v2
 | `off` | The daemon does not hold the card |
 | `zeroed` | Every actuator at 0 V |
 | `holding` | A shape is on the mirror; `status` says which |
-| `unconfirmed` | The last session crashed. Everything except `held` is refused until you say what the box holds |
+| `unconfirmed` | A stop or crash left a shape on the mirror. Everything except `held` is refused until you say what the box holds |
 | `released` | The RTC's fast control has the mirror; the daemon leaves it alone |
 
 ### How every command is built
@@ -364,12 +411,15 @@ close` in the daemon config), the only route in use; the others wait for hardwar
 For a bring-up script in `bmc_build/scripts`, stop the daemon instead
 (`sight stop sg_dm`), and start it again afterwards.
 
-### After a crash
+### After a stop or crash
 
-A clean stop ramps to zero, so the next session starts from zero. A crash (`kill -9`, a
-power cut to hesperus) cannot: the box keeps the last shape unless it was power-cycled.
-The daemon cannot tell which, so after a crash it starts `unconfirmed` and refuses
-everything until you write `held`:
+Nothing moves without a command, so stopping or restarting the daemon (`sight stop`,
+`sight restart`, a deploy, the daily update) leaves the shape on the mirror, and a crash
+(`kill -9`, a power cut to hesperus) cannot move it. Only a command (`zero 1`,
+`isconnected false`, `shutdown 1`) or a hesperus shutdown or reboot ramps to zero. The box keeps
+the last shape unless it was power-cycled, and the daemon cannot tell which, so after a
+stop or crash that left a shape it starts `unconfirmed` and refuses everything until you
+write `held`:
 
 - `libby modify sg.dm.held saved` if the driver box stayed on. Ramps then start from
   the last shape.
@@ -379,8 +429,8 @@ everything until you write `held`:
 Pick the wrong one and the first ramp starts with a jump. If you are not sure, ask
 whoever was at the bench.
 
-`restore` brings back the shape held when the mirror last closed (disconnect, stop or
-release), or after a crash the shape still held.
+`restore` brings back the shape held when the mirror last closed (disconnect, reboot or
+release), or after a stop or crash the shape still held.
 
 ### Files
 

@@ -80,8 +80,8 @@ libby modify sg.dm.saveshape '{"name": "demo_dec17", "note": "demo shape"}'
 libby modify sg.dm.zero 1
 libby modify sg.dm.shape demo_dec17
 sight restart sg_dm
-libby show sg.dm.mirrorstate  # zeroed (wait ~5 s if it times out)
-libby modify sg.dm.restore 1
+libby show sg.dm.mirrorstate  # unconfirmed: the shape stayed on (wait ~5 s if it times out)
+libby modify sg.dm.held saved
 ```
 
 **Act 8 (optional): hand over to the real-time loop**
@@ -153,7 +153,7 @@ Any other command also stops a running routine, leaving the mirror wherever the 
 | `libby modify sg.dm.saveshape '{"name": "my_shape", "note": "why"}'` | Saves what the mirror holds now. Names are never overwritten, so use a new one each time |
 | `libby modify sg.dm.release 1` | Ramps to zero and releases the mirror to the real-time loop |
 | `libby modify sg.dm.takeover 1` | Takes the mirror back without sending anything |
-| `libby modify sg.dm.held saved` / `held zero` | Only after a crash: tells the daemon whether the box kept its shape or was power-cycled |
+| `libby modify sg.dm.held saved` / `held zero` | Only after a stop or crash left a shape: tells the daemon whether the box kept it or was power-cycled |
 
 ### Things to try on your own
 ```bash

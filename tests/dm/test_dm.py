@@ -3,9 +3,10 @@ import json
 import logging
 import math
 import pathlib
+import sys
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import bmc_dm
@@ -219,8 +220,8 @@ def fixture_crashed(make_daemon: Callable[[dict[str, Any]], Any], dm_config: dic
 
 
 def test_after_a_crash_commands_wait_for_held(crashed: Started) -> None:
-    """A clean stop saves zero, so a saved shape means a crash: the box holds it or was
-    power-cycled to zero, so commands and readbacks wait until held says which."""
+    """A disconnect saves zero, so a saved shape means a stop or crash left it: the box holds
+    it or was power-cycled to zero, so commands and readbacks wait until held says which."""
     _daemon, keyword = crashed
     assert get(keyword["mirrorstate"]) == "unconfirmed" and get(keyword["held"]) == "unconfirmed"
     for name, value in (("restore", True), ("zero", True), ("saveshape", {"name": "crash"})):
@@ -248,13 +249,13 @@ def test_held_then_restore(crashed: Started, tmp_path: pathlib.Path, held: str, 
     assert "nothing to confirm" in put(keyword["held"], held)["error"]
 
 
-def test_stop_before_held_closes_without_the_ramp(crashed: Started,
-                                                 make_daemon: Callable[[dict[str, Any]], Any],
-                                                 dm_config: dict[str, Any]) -> None:
-    """A stop before held sends nothing and closes, and the next start asks again."""
+def test_stop_before_held_leaves_the_mirror(crashed: Started,
+                                            make_daemon: Callable[[dict[str, Any]], Any],
+                                            dm_config: dict[str, Any]) -> None:
+    """A stop before held sends nothing and keeps the card open; the next start asks again."""
     daemon, _keyword = crashed
     daemon.on_stop()
-    assert not _sdk().sent and _sdk().close_count == 1
+    assert not _sdk().sent and _sdk().close_count == 0
     again = make_daemon(dm_config)
     again.on_start()
     assert get(keywords(again)["mirrorstate"]) == "unconfirmed"
@@ -297,17 +298,98 @@ def test_disconnect_ramps_to_zero_then_closes(started: Started) -> None:
     assert len(FakeBmcDm.instances) == 2 and get(keyword["mirrorstate"]) == "zeroed"
 
 
-def test_stop_ramps_to_zero_and_closes(make_daemon: Callable[[dict[str, Any]], Any],
-                                       dm_config: dict[str, Any]) -> None:
-    """A service stop leaves the mirror at zero and closed."""
+def test_stop_leaves_the_mirror_holding(make_daemon: Callable[[dict[str, Any]], Any],
+                                        dm_config: dict[str, Any],
+                                        caplog: pytest.LogCaptureFixture) -> None:
+    """A service stop sends nothing and keeps the card open; the next start says a stop left
+    the shape and waits for held, and held saved then holds it without moving."""
     daemon = make_daemon(dm_config)
     daemon.on_start()
-    keyword = keywords(daemon)
-    assert put(keyword["flat"], "inst")["ok"]
+    assert put(keywords(daemon)["flat"], "inst")["ok"]
+    sent = len(_sdk().sent)
     daemon.on_stop()
-    assert _sdk().sent[-1] == [0.0] * 648 and _sdk().close_count == 1
+    assert len(_sdk().sent) == sent and _sdk().close_count == 0 and daemon.left_holding
+    again = make_daemon(dm_config)
+    with caplog.at_level(logging.WARNING):
+        again.on_start()
+    assert "a service stop left it holding" in caplog.text
+    keyword = keywords(again)
+    assert get(keyword["mirrorstate"]) == "unconfirmed"
+    assert put(keyword["held"], "saved")["ok"]
+    assert get(keyword["mirrorstate"]) == "holding" and not FakeBmcDm.instances[-1].sent
+    np.testing.assert_allclose(get(keyword["command"])["values"], _flat("inst"))
+    again.on_stop()
+
+
+def test_stop_at_zero_starts_zeroed(make_daemon: Callable[[dict[str, Any]], Any],
+                                    dm_config: dict[str, Any]) -> None:
+    """A stop with the mirror at zero needs no held on the next start."""
+    daemon = make_daemon(dm_config)
+    daemon.on_start()
+    daemon.on_stop()
+    assert daemon.left_holding and _sdk().close_count == 0
+    again = make_daemon(dm_config)
+    again.on_start()
+    assert get(keywords(again)["mirrorstate"]) == "zeroed"
+    again.on_stop()
+
+
+def test_stop_ends_a_routine_where_it_is(started: Started) -> None:
+    """A stop during a routine sends nothing more: no step back to the bias."""
+    daemon, keyword = started
+    slow = {"name": "flash_edge", "parameters": {"pause_s": 10.0}}
+    assert put(keyword["routine"], slow)["ok"]
+    wait_for(lambda: get(keyword["routinestatus"]).startswith("running flash_edge: step 1"),
+             "the first step")
+    frame = _sdk().sent[-1]
+    daemon.on_stop()
+    assert _sdk().sent[-1] == frame and _sdk().close_count == 0
+    assert get(keyword["routinestatus"]) == "stopped flash_edge by stop"
+
+
+def test_host_shutdown_ramps_to_zero_and_closes(make_daemon: Callable[[dict[str, Any]], Any],
+                                                dm_config: dict[str, Any], dm_daemon: ModuleType,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """While the host shuts down, a stop ramps to zero and closes, as nothing watches the
+    mirror until it is back."""
+    monkeypatch.setattr(dm_daemon, "_host_stopping", lambda: True)
+    daemon = make_daemon(dm_config)
+    daemon.on_start()
+    assert put(keywords(daemon)["flat"], "inst")["ok"]
+    sent = len(_sdk().sent)
+    daemon.on_stop()
+    _assert_ramped(_sdk().sent[sent:], _flat("inst"), np.zeros(648))
+    assert _sdk().close_count == 1 and not daemon.left_holding
     daemon.on_stop()
     assert _sdk().close_count == 1
+
+
+def test_shutdown_ramps_to_zero_closes_and_stops(started: Started) -> None:
+    """shutdown is a command, so it ramps to zero and closes before the daemon stops."""
+    daemon, keyword = started
+    assert put(keyword["flat"], "inst")["ok"]
+    sent = len(_sdk().sent)
+    assert put(keyword["shutdown"], True)["ok"]
+    _assert_ramped(_sdk().sent[sent:], _flat("inst"), np.zeros(648))
+    assert _sdk().close_count == 1
+    daemon.on_stop()
+    assert not daemon.left_holding and _sdk().close_count == 1
+
+
+@pytest.mark.parametrize(("left_holding", "exits"), [(True, [0]), (False, [])])
+def test_main_skips_the_sdk_close_only_when_left_holding(dm_daemon: ModuleType,
+                                                         monkeypatch: pytest.MonkeyPatch,
+                                                         left_holding: bool,
+                                                         exits: list[int]) -> None:
+    """The SDK's destructor would zero the mirror, so main exits without it after a stop that
+    left the mirror holding."""
+    served = SimpleNamespace(serve=lambda: None, left_holding=left_holding)
+    monkeypatch.setattr(dm_daemon.DmDaemon, "from_config_file", lambda _path: served)
+    monkeypatch.setattr(sys, "argv", ["dm", "-c", "sg_dm.yaml"])
+    calls: list[int] = []
+    monkeypatch.setattr(dm_daemon.os, "_exit", calls.append)
+    dm_daemon.main()
+    assert calls == exits
 
 
 def test_missing_card_starts_disconnected(started_without_card: Started,
