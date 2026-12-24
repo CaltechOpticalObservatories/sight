@@ -142,7 +142,9 @@ if [[ -n $CHECKOUT_REF && -z ${SIGHT_INSTALL_CHECKED_OUT:-} ]]; then
 fi
 
 # The drivers are submodules; without them the sync below has nothing to build
-if git -C "$REPO_DIR" submodule status | grep -q '^-'; then
+# grep reads a process substitution, not a pipe: under pipefail an early grep -q exit can
+# fail the pipeline with SIGPIPE and skip this check
+if grep -q '^-' < <(git -C "$REPO_DIR" submodule status); then
     echo "error: driver submodules are not checked out in $REPO_DIR:" >&2
     git -C "$REPO_DIR" submodule status | grep '^-' >&2
     echo "  git -C $REPO_DIR submodule update --init --recursive" >&2

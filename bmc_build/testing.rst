@@ -136,10 +136,10 @@ with SIGTERM on its PID:
        "exec ~/bmc_round/venv/bin/python daemons/dm/dm -c ~/bmc_round/sg_dm_round.yaml >> ~/bmc_round/logs/daemon.log 2>&1"
    kill -TERM "$(tmux -L bmc display -p -t daemon '#{pane_pid}')"
 
-Stop it with SIGTERM as above. A hangup (its terminal or tmux server closing) also ramps to
-zero and closes the card since Sight treats SIGHUP like SIGTERM; in Round A it did not. Do
-not pipe its output through ``tee``; Ctrl-C ends ``tee`` first and the shutdown lines are
-lost.
+Stop it with SIGTERM as above. A hangup (its terminal or tmux server closing) stops it the
+same way, since Sight treats SIGHUP like SIGTERM; in Round A it did not. Either stop leaves
+the mirror as it is, so send ``zero 1`` first to end at 0 V. Do not pipe its output through
+``tee``; Ctrl-C ends ``tee`` first and the shutdown lines are lost.
 
 ``scripts/daemon_check.py -c CONFIG`` runs each step. It reads the guard, ramp and soft
 limits from ``settings`` and the bias from ``bias`` and predicts with the daemon's own shape and guard
@@ -363,12 +363,13 @@ Known issues
 ============
 
 * **Map loading cannot be rehearsed:** the dummy driver loads no map.
-* **The SDK zeroes on close** and on Python exit. The daemon records the shape held at each
-  close as ``restore_point.npy``, and ``restore`` ramps back to it in the next session.
-* **After a crash the operator says what the box holds.** The box keeps the last shape, or
-  is at zero if it was power-cycled since, and BMC has no readback; the daemon refuses
-  commands and readbacks until ``held`` is written (``saved`` or ``zero``). A stop before that closes
-  without the ramp to zero, and the next start asks again.
+* **The SDK zeroes on close** and on Python exit, with no ramp. A service stop skips both,
+  so the box keeps its shape. The daemon records the shape held at each close as
+  ``restore_point.npy``, and ``restore`` ramps back to it in the next session.
+* **After a stop or crash the operator says what the box holds.** The box keeps the last
+  shape, or is at zero if it was power-cycled since, and BMC has no readback; the daemon
+  refuses commands and readbacks until ``held`` is written (``saved`` or ``zero``). A stop
+  before that leaves the mirror as it is, and the next start asks again.
 * **After a crash the driver's connect line says zeroed:** the driver cannot tell a crash
   from a clean close, so the daemon's warning that follows it is the one to read.
 * **A failed PCIe open can leave the card's device node open** until the process exits;

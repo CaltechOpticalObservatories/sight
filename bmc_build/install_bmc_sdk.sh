@@ -49,14 +49,16 @@ preflight() {
         || die "no operator: run through sudo or pass --user NAME"
     [[ $(uname -r) == "$KERNEL" ]] || die "kernel is $(uname -r); the module was built for $KERNEL"
     [[ ! -e $PREFIX ]] || die "$PREFIX already exists; run uninstall_bmc_sdk.sh first"
-    lspci -n -d "$PCI_ID" | grep -q . || die "no BMC PCIe card ($PCI_ID) found"
+    # grep reads process substitutions, not pipes: under pipefail an early grep -q exit can
+    # fail a pipeline with SIGPIPE
+    grep -q . < <(lspci -n -d "$PCI_ID") || die "no BMC PCIe card ($PCI_ID) found"
     check_sha "$SHA_INSTALL" "$sdk/install.sh"
     [[ -f $module ]] || die "no $module; run tools/build_sdk.sh --pcie first"
     [[ $(modinfo -F vermagic "$module") == "$KERNEL "* ]] || die "$module is not built for $KERNEL"
     # Compare only the module itself, so an earlier signature does not hide a different build
     [[ $(head -c "$MODULE_SIZE" "$module" | sha256sum | cut -d' ' -f1) == "$SHA_MODULE" ]] \
         || die "$module differs from the reviewed build"
-    mokutil --test-key "$MOK_DIR/MOK.der" 2>&1 | grep -q "already enrolled" \
+    grep -q "already enrolled" < <(mokutil --test-key "$MOK_DIR/MOK.der" 2>&1) \
         || die "$MOK_DIR/MOK.der is not enrolled for Secure Boot"
     echo "preflight ok: operator $operator, kernel $KERNEL, card $PCI_ID, $(mokutil --sb-state)"
 }
@@ -86,8 +88,8 @@ restrict_permissions() {
 }
 
 verify() {
-    lsmod | grep -q '^bmc_mdrv ' || die "bmc_mdrv is not loaded"
-    lspci -k -d "$PCI_ID" | grep -q "Kernel driver in use: bmc_mdrv" \
+    grep -q '^bmc_mdrv ' < <(lsmod) || die "bmc_mdrv is not loaded"
+    grep -q "Kernel driver in use: bmc_mdrv" < <(lspci -k -d "$PCI_ID") \
         || die "bmc_mdrv did not bind to the card"
     ls -l /dev/bmc_mdrv*
     ls "$PREFIX/lib/python3/bmc" "$PREFIX/sys/bin/bmc_ltest"

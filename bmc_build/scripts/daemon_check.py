@@ -12,8 +12,9 @@ usage: daemon_check.py -c DAEMON_YAML <check> ...
   state                  mirror state, restore point and saved command, by shape name
   zfit                   fit the last zernike 2, 3 and 4 sends to tilt, tilt and focus
 
-Run a round's daemon in tmux -L bmc (a server started after joining bmc-dm) and stop it
-with kill -TERM on its PID, never by killing tmux: a hangup skips the closing zero.
+Run a round's daemon in tmux -L bmc (a server started after joining bmc-dm). Stopping it,
+by kill -TERM or a hangup when tmux closes, leaves the mirror as it is; send zero 1 first
+to end a round at 0 V.
 """
 
 import argparse
