@@ -23,11 +23,21 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
+      # The same uv as systemd/install.sh (UV_VERSION), so the lock matches what hosts read
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.23"
+
       - name: Update submodules to latest
         id: update
         run: |
           # Update all submodules to their latest remote commits
           git submodule update --remote --init --recursive
+
+          # The drivers are workspace members, so a new driver commit can change uv.lock;
+          # without this, uv sync --locked fails in CI and in systemd/install.sh
+          uv lock
 
           # Check if there are any changes
           if git diff --quiet; then
