@@ -18,7 +18,9 @@ fi
 if grep -lq "$PREFIX/" /proc/[0-9]*/maps 2>/dev/null; then
     die "a process still has the SDK loaded: $(grep -l "$PREFIX/" /proc/[0-9]*/maps 2>/dev/null | cut -d/ -f3 | xargs)"
 fi
-if lsmod | grep -q '^bmc_mdrv '; then
+# grep reads a process substitution, not a pipe: under pipefail an early grep -q exit can
+# fail the pipeline with SIGPIPE
+if grep -q '^bmc_mdrv ' < <(lsmod); then
     run modprobe -r bmc_mdrv
 fi
 run rm -rf "$PREFIX"
