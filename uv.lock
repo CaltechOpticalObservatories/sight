@@ -296,7 +296,6 @@ wheels = [
 
 [[package]]
 name = "bmc-dm"
-version = "0.1.0"
 source = { editable = "src/sight/driver/bmc_dm" }
 dependencies = [
     { name = "hardware-device-base" },
@@ -811,7 +810,6 @@ wheels = [
 
 [[package]]
 name = "galil-driver"
-version = "0.1.0"
 source = { editable = "src/sight/driver/galil" }
 dependencies = [
     { name = "hardware-device-base" },
@@ -825,7 +823,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.1" },
+    { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.2" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
 ]
@@ -1807,7 +1805,6 @@ wheels = [
 
 [[package]]
 name = "pdu"
-version = "0.1.0"
 source = { editable = "src/sight/driver/pdu" }
 dependencies = [
     { name = "hardware-device-base" },
@@ -1816,13 +1813,20 @@ dependencies = [
     { name = "telnetlib3" },
 ]
 
+[package.optional-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
 [package.metadata]
 requires-dist = [
-    { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.1" },
+    { name = "hardware-device-base", git = "https://github.com/COO-Utilities/hardware_device_base?rev=v1.0.2" },
     { name = "paramiko" },
+    { name = "pytest", marker = "extra == 'dev'" },
     { name = "pyyaml" },
     { name = "telnetlib3" },
 ]
+provides-extras = ["dev"]
 
 [[package]]
 name = "pika"
